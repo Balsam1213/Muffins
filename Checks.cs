@@ -50,6 +50,15 @@ static class Checks
             }
         }
         result.Add("15 layout tests passed");
+        var left = new System.Drawing.Rectangle(-1920, 0, 1920, 1040);
+        var primary = new System.Drawing.Rectangle(0, 0, 2560, 1528);
+        var floating = Muffins.SnapToArea(new Rect(-1910, 6, 356, 452), left, 1);
+        if (floating.Left != left.Left || floating.Top != 0) return 4;
+        var restored = Muffins.SnapToArea(floating, primary, 1.5);
+        if (restored.Left != 0 || restored.Top != 0) return 4;
+        var smaller = Muffins.SnapToArea(new Rect(2000, 900, 534, 678), new(0, 0, 1440, 900), 1.5);
+        if (smaller.Right != 1440 || smaller.Bottom != 900) return 4;
+        result.Add("Secondary screen, removal and smaller work area simulations passed");
         var lyric = Lyrics.Parse("[offset:100]\n[00:01.23][01:20.5]A\n[00:02.100]B");
         if (!lyric.Lines.Select(l => l.Ms).SequenceEqual(new[] { 1130, 2000, 80400 }) || Lyrics.Parse("plain").Lines.Length != 0) return 2;
         result.Add("LRC and plain text passed");
@@ -101,6 +110,11 @@ partial class Muffins
                 app.panel.UpdateLayout();
                 result.Add($"Main height={app.main.ActualHeight} panel={app.panel.ActualHeight}");
                 app.panel.Hide();
+                if (app.lines.Children.Count != 0) throw new Exception("Hidden lyrics retained");
+                app.ShowPanel(false);
+                if (app.lines.Children.Count == 0) throw new Exception("Lyrics not recreated");
+                app.panel.Hide();
+                result.Add("Panel hide/reopen passed");
                 app.Shutdown(0);
             }
             catch (Exception e) { result.Add(e.ToString()); app.Shutdown(3); }

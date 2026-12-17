@@ -25,6 +25,9 @@ static class Dock
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern nint FindWindow(string name, string? title);
     [DllImport("user32.dll")] static extern bool GetWindowRect(nint hwnd, out Box rect);
     [DllImport("user32.dll")] static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] static extern nint GetWindow(nint hwnd, uint command);
+    [DllImport("user32.dll")] static extern nint GetTopWindow(nint parent);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(nint hwnd, uint attribute, out int value, int size);
     [DllImport("user32.dll")] static extern nint GetShellWindow();
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(nint hwnd);
@@ -54,10 +57,24 @@ static class Dock
         taskbar = FindWindow("Shell_TrayWnd", null);
         var data = new AppBar { Size = Marshal.SizeOf<AppBar>() };
         if (!IsWindowVisible(taskbar) || (SHAppBarMessage(4, ref data) & 1) != 0) return false;
-        var fg = GetForegroundWindow();
         var s = Forms.Screen.PrimaryScreen!.Bounds;
-        return fg == taskbar || fg == GetShellWindow() || fg == FindWindow("WorkerW", null)
-            || !GetWindowRect(fg, out var b) || b.Left > s.Left || b.Right < s.Right || b.Top > s.Top || b.Bottom < s.Bottom;
+        bool CoversScreen(nint window) => GetWindowRect(window, out var b) &&
+            b.Left <= s.Left && b.Top <= s.Top && b.Right >= s.Right && b.Bottom >= s.Bottom;
+        var fg = GetForegroundWindow();
+        if (CoversScreen(fg) && fg != GetShellWindow() && fg != FindWindow("WorkerW", null)) return false;
+
+        // A fullscreen presenter can remain above the taskbar without taking focus.
+        const uint next = 2, cloaked = 14;
+        var current = GetTopWindow(0);
+        for (int i = 0; current != 0 && current != taskbar && i < 64; i++, current = GetWindow(current, next))
+        {
+            if (!IsWindowVisible(current) || !CoversScreen(current)) continue;
+            const int topmost = 8, transparent = 0x20;
+            if ((GetWindowLongW(current, -20) & (topmost | transparent)) != topmost) continue;
+            if (DwmGetWindowAttribute(current, cloaked, out int hidden, sizeof(int)) == 0 && hidden == 0)
+                return false;
+        }
+        return true;
     }
     public static Rect Fit(Rect bar, double apps, double tray, double scale)
     {

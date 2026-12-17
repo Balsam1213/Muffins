@@ -78,27 +78,33 @@ partial class Muffins
     }
     void Snap()
     {
-        var r = Dock.Bounds(panel);
         var a = Forms.Screen.FromHandle(Dock.Handle(panel)).WorkingArea;
-        double edge = 12 * VisualTreeHelper.GetDpi(panel).DpiScaleX;
+        var r = SnapToArea(Dock.Bounds(panel), a, VisualTreeHelper.GetDpi(panel).DpiScaleX);
+        Dock.Move(panel, r);
+        prefs.X = (int)r.X;
+        prefs.Y = (int)r.Y;
+        prefs.Save();
+    }
+    internal static Rect SnapToArea(Rect r, System.Drawing.Rectangle a, double scale)
+    {
+        double edge = 12 * scale;
         if (Math.Abs(r.Left - a.Left) < edge) r.X = a.Left;
         if (Math.Abs(r.Right - a.Right) < edge) r.X = a.Right - r.Width;
         if (Math.Abs(r.Top - a.Top) < edge) r.Y = a.Top;
         if (Math.Abs(r.Bottom - a.Bottom) < edge) r.Y = a.Bottom - r.Height;
         r.X = Math.Clamp(r.X, a.Left, Math.Max(a.Left, a.Right - r.Width));
         r.Y = Math.Clamp(r.Y, a.Top, Math.Max(a.Top, a.Bottom - r.Height));
-        Dock.Move(panel, r);
-        prefs.X = (int)r.X;
-        prefs.Y = (int)r.Y;
-        prefs.Save();
+        return r;
     }
     void ShowPanel(bool options)
     {
         config = options;
+        if (config && settings.Children.Count == 0) BuildSettings();
         settings.Visibility = options ? Visibility.Visible : Visibility.Collapsed;
         main.Visibility = options ? Visibility.Collapsed : Visibility.Visible;
         bool restore = !panel.IsVisible || !prefs.Floating;
         if (!panel.IsVisible) panel.Show();
+        if (!options && lines.Children.Count == 0) RenderLyrics();
         if (restore)
         {
             var a = Forms.Screen.PrimaryScreen!.WorkingArea;

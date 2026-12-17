@@ -21,3 +21,18 @@ Compress-Archive -Path dist/Muffins -DestinationPath dist/Muffins-win-x64.zip -F
 ```
 
 测试涵盖布局、歌词解析和模拟服务响应，并打开面板读取当前 Spotify 会话。开启联网时可能查询当前曲目。播放器使用 Windows GSMTC，会话可用能力随客户端而变。任务栏通过 UI Automation 读取空位，系统更新可能影响边界识别。
+
+## 内存验证
+
+用 Release 版连接正在播放的 Spotify，分别记录启动、任务栏常驻、展开歌词、切歌和收起后的工作集。以下命令每秒采样一次，单位为 MiB。
+
+```powershell
+1..120 | ForEach-Object {
+    Get-Process Muffins | Select-Object Id, CPU,
+        @{Name='WorkingSet';Expression={[math]::Round($_.WorkingSet64 / 1MB, 1)}},
+        @{Name='PrivateBytes';Expression={[math]::Round($_.PrivateMemorySize64 / 1MB, 1)}}
+    Start-Sleep -Seconds 1
+}
+```
+
+100 MiB 是常驻工作集目标。启动和首次收起面板后各检查一次，窗口空闲且工作集超过 85 MiB 时请求 Windows 回收驻留页。重新访问这些页面时，工作集会回升。比较不同版本时应同时查看私有提交量和持续使用后的工作集，避开刚回收后的瞬时低值。

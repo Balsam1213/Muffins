@@ -154,7 +154,16 @@ partial class Muffins
         });
         slider.PreviewKeyUp += (_, _) => player.Control("seek", slider.Value);
         Add(main, track, scroll, open, adjust, slider, times, Controls(false));
-        BuildSettings();
+        panel.IsVisibleChanged += (_, _) =>
+        {
+            if (panel.IsVisible) return;
+            lines.Children.Clear();
+            if (!panelInitialized)
+            {
+                panelInitialized = true;
+                _ = ReleaseInitializationPages();
+            }
+        };
         Theme();
         UpdateMode();
     }

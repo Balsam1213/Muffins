@@ -1,5 +1,6 @@
 using System.Windows.Threading;
 using System.Windows.Media.Animation;
+using System.Runtime.InteropServices;
 
 partial class Muffins : Application
 {
@@ -18,6 +19,8 @@ partial class Muffins : Application
     [STAThread]
     static int Main(string[] args)
     {
+        // Both surfaces are small and update at most five times per second.
+        RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
         if (args.Contains("--test")) return Checks.Run();
         using var mutex = new Mutex(true, @"Local\Muffins.Player", out bool first);
         if (!first)
@@ -75,6 +78,23 @@ partial class Muffins : Application
             Tick();
         };
         timer.Start();
+        _ = ReleaseInitializationPages();
+    }
+
+    [DllImport("kernel32.dll")]
+    static extern bool K32EmptyWorkingSet(nint process);
+
+    bool panelInitialized;
+    async Task ReleaseInitializationPages()
+    {
+        // Only after startup and the first use of the full panel. Never trim on a timer.
+        await Task.Delay(5000);
+        if (dragging || panel.IsMouseOver || panel.IsActive) return;
+        await Dispatcher.InvokeAsync(() =>
+        {
+            if (!dragging && !panel.IsActive && !panel.IsMouseOver && Environment.WorkingSet > 85L * 1024 * 1024)
+                K32EmptyWorkingSet(-1);
+        }, DispatcherPriority.ApplicationIdle);
     }
     nint Messages(nint hwnd, int msg, nint wp, nint lp, ref bool handled)
     {
@@ -169,6 +189,8 @@ partial class Muffins : Application
     void RenderLyrics()
     {
         lines.Children.Clear();
+        active = -2;
+        if (!panel.IsVisible || config) return;
         scroll.ScrollToTop();
         adjust.Visibility = Synced ? Visibility.Visible : Visibility.Collapsed;
         lines.Margin = new Thickness(0, Synced ? 65 : 6, 0, Synced ? 65 : 6);
@@ -182,12 +204,16 @@ partial class Muffins : Application
                 Foreground = muted,
                 Margin = new(0, 4, 0, 4)
             });
-        active = -2;
     }
     void Tick()
     {
         double pos = player.Position;
-        int index = Synced ? Array.FindLastIndex(lyrics.Lines, l => l.Ms <= pos * 1000 + Offset) : -1;
+        int index = -1;
+        if (Synced && (prefs.ShowLine || panel.IsVisible))
+        {
+            double time = pos * 1000 + Offset;
+            index = Array.FindLastIndex(lyrics.Lines, l => l.Ms <= time);
+        }
         string? line = index >= 0 ? lyrics.Lines[index].Text : null;
         caption.Text = prefs.ShowLine && !string.IsNullOrWhiteSpace(line) ? line.Replace('\n', ' ') : title.Text;
         progress.Width = player.Duration > 0 ? Math.Max(0, strip.ActualWidth - 12) * pos / player.Duration : 0;

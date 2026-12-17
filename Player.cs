@@ -145,7 +145,7 @@ class Player
             var bitmap = new BitmapImage();
             bitmap.BeginInit();
             bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.DecodePixelWidth = 192;
+            bitmap.DecodePixelWidth = 132;
             bitmap.StreamSource = stream;
             bitmap.EndInit();
             bitmap.Freeze();
