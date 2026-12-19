@@ -5,12 +5,27 @@ using System.Windows.Threading;
 
 partial class Muffins
 {
-    [DllImport("dwmapi.dll")]
-    static extern int DwmSetWindowAttribute(nint window, int key, ref int value, int size);
-    [DllImport("dwmapi.dll")]
-    static extern int DwmExtendFrameIntoClientArea(nint window, ref Margins margins);
+    [DllImport("user32.dll")]
+    static extern bool SetWindowCompositionAttribute(nint window, ref AttributeData data);
     [StructLayout(LayoutKind.Sequential)]
-    struct Margins { public int Left, Right, Top, Bottom; }
+    struct AttributeData { public int Attribute; public nint Data; public nuint Size; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct AccentPolicy { public int State, Flags; public uint Tint; public int Animation; }
+    static bool SetBlur(nint hwnd, bool enabled)
+    {
+        // WCA_ACCENT_POLICY with ACCENT_ENABLE_BLURBEHIND. Keep WPF alpha
+        // independent so an unavailable compositor effect still allows transparency.
+        var policy = new AccentPolicy { State = enabled ? 3 : 0 };
+        int size = Marshal.SizeOf<AccentPolicy>();
+        var data = new AttributeData { Attribute = 19, Data = Marshal.AllocHGlobal(size), Size = (nuint)size };
+        try
+        {
+            Marshal.StructureToPtr(policy, data.Data, false);
+            return SetWindowCompositionAttribute(hwnd, ref data) && enabled;
+        }
+        catch (EntryPointNotFoundException) { return false; }
+        finally { Marshal.FreeHGlobal(data.Data); }
+    }
 
     bool compact, preview, acrylic, moving;
     bool Motion => !prefs.ReduceMotion && SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast;
@@ -20,23 +35,13 @@ partial class Muffins
     readonly DispatcherTimer leave = new() { Interval = TimeSpan.FromMilliseconds(450) };
     readonly TranslateTransform pan = new(), barPan = new();
 
-    void Glass(bool light)
+    void Glass()
     {
         bool contrast = SystemParameters.HighContrast;
         bool translucent = !contrast && Registry.GetValue(
             @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 1) is 1;
         var hwnd = new WindowInteropHelper(panel).Handle;
-        if (hwnd != 0)
-        {
-            // Windows 11 transient backdrop on a non-layered HWND.
-            int dark = light ? 0 : 1, corner = 2, backdrop = translucent ? 3 : 1;
-            var margins = new Margins { Left = -1 };
-            DwmSetWindowAttribute(hwnd, 20, ref dark, 4);
-            DwmSetWindowAttribute(hwnd, 33, ref corner, 4);
-            acrylic = DwmExtendFrameIntoClientArea(hwnd, ref margins) == 0 &&
-                DwmSetWindowAttribute(hwnd, 38, ref backdrop, 4) == 0 && translucent;
-            HwndSource.FromHwnd(hwnd)!.CompositionTarget.BackgroundColor = acrylic ? Colors.Transparent : surface.Color;
-        }
+        if (hwnd != 0) acrylic = SetBlur(hwnd, translucent);
         if (contrast)
         {
             ink.Color = muted.Color = SystemColors.WindowTextColor;
@@ -45,7 +50,7 @@ partial class Muffins
         }
         double alpha = Math.Clamp(prefs.Opacity, .5, 1);
         Brush Fill(double opacity) => new SolidColorBrush(surface.Color) { Opacity = opacity };
-        card.Background = Fill(acrylic ? alpha : 1);
+        card.Background = Fill(translucent ? alpha : 1);
         strip.Background = Fill(translucent ? alpha : 1);
         card.BorderThickness = strip.BorderThickness = new(1);
         card.BorderBrush = strip.BorderBrush = contrast ? ink :
@@ -58,9 +63,7 @@ partial class Muffins
 
     void SetupGlass()
     {
-        panel.AllowsTransparency = false;
         panel.SourceInitialized += (_, _) => Theme();
-        card.CornerRadius = new(8);
         current.Foreground = ink;
         upcoming.Foreground = muted;
         upcoming.Margin = new(0, 4, 0, 0);

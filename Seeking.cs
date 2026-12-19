@@ -35,31 +35,32 @@ partial class Muffins
     {
         if (!dragging) return;
         dragging = false;
+        double target = slider.Value;
         if (slider.IsMouseCaptured) slider.ReleaseMouseCapture();
-        if (commit && player.CanSeek) CommitSeek(slider.Value);
+        if (commit && player.CanSeek) CommitSeek(target);
         else { active = -2; Tick(); }
+    }
+    void PreviewSeek(double x)
+    {
+        slider.Value = Math.Clamp((x-6)/Math.Max(1,slider.ActualWidth-12),0,1)*slider.Maximum;
+        Tick();
     }
     void BindSeek()
     {
-        void Preview(double x)
-        {
-            slider.Value = Math.Clamp((x-6)/Math.Max(1,slider.ActualWidth-12),0,1)*slider.Maximum;
-            Tick();
-        }
         slider.PreviewMouseLeftButtonDown += (_, e) =>
         {
             if (!player.CanSeek) return;
             e.Handled = true;
             slider.Focus();
             dragging = slider.CaptureMouse();
-            if (dragging) Preview(e.GetPosition(slider).X);
+            if (dragging) PreviewSeek(e.GetPosition(slider).X);
         };
-        slider.PreviewMouseMove += (_, e) => { if (dragging) Preview(e.GetPosition(slider).X); };
+        slider.PreviewMouseMove += (_, e) => { if (dragging) PreviewSeek(e.GetPosition(slider).X); };
         slider.PreviewMouseLeftButtonUp += (_, e) =>
         {
             if (!dragging) return;
             e.Handled = true;
-            Preview(e.GetPosition(slider).X);
+            // Press and move have already established the preview position.
             EndSeek(true);
         };
         slider.LostMouseCapture += (_, _) => EndSeek(false);

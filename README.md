@@ -37,6 +37,11 @@ Compress-Archive -Path dist/MuffinsGlass -DestinationPath dist/MuffinsGlass-win-
 
 附加参数 `--test --verify-position` 会向当前可定位的 Spotify 会话提交一次当前位置请求。普通 `--test` 不发送播放指令。
 
+- `--test --check-glass` 在面板背后短暂显示红蓝色块和细条纹，采样测试窗口验证透色和模糊。请保持测试面板无遮挡。高对比度、关闭系统透明效果或背景不透明度设为 90% 以上时不做强度断言。
+- `--test --verify-jump` 使用模拟鼠标事件和指定的轨道坐标，向本机 Spotify 发送真实跨位置跳转，再尝试恢复原进度。请在暂停状态下测试，避免听到跳转。切歌或播放状态发生变化时不再恢复。
+
+系统磨砂不可用时会回退到半透明背景。关闭 Windows 透明效果、启用高对比度或将背景不透明度设为 100% 时显示实色。
+
 ## 内存验证
 
 运行 `Muffins.exe --profile` 自动测试任务栏、展开、浮窗、设置和返回任务栏，结果保存在 `%TEMP%\Muffins-profile.txt`。加 `--early` 可验证启动后立即展开。采样会显示窗口，建议先退出其他 Muffins 实例。

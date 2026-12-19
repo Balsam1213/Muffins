@@ -13,7 +13,8 @@ partial class Muffins
     readonly Border cover = new(), mini = new();
     readonly StackPanel body = new(), lines = new(), settings = new(), main = new(), adjust = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
     readonly ScrollViewer scroll = new() { Height = 163, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden };
-    readonly Slider slider = new() { Minimum = 0, Maximum = 1, IsMoveToPointEnabled = true, Height = 22 };
+    // Seeking.cs owns press, capture and release. MoveToPoint would consume track presses.
+    readonly Slider slider = new() { Minimum = 0, Maximum = 1, IsMoveToPointEnabled = false, Height = 22 };
     readonly List<Button> transport = new();
     Button pin = null!, pop = null!, open = null!;
     bool dragging, config, dialog;
@@ -200,7 +201,7 @@ partial class Muffins
         ink.Color = light ? Color.FromRgb(26, 30, 34) : Colors.White;
         muted.Color = light ? Color.FromRgb(78, 85, 92) : Color.FromRgb(182, 189, 196);
         surface.Color = light ? Color.FromRgb(244,247,252) : Color.FromRgb(16,25,42);
-        Glass(light);
+        Glass();
         bar.Foreground = panel.Foreground = ink;
         var prior = cover.Background as ImageBrush;
         mini.Background = cover.Background = player.Cover == null ? accent : new ImageBrush(player.Cover) { Stretch = Stretch.UniformToFill };

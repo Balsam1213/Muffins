@@ -17,7 +17,7 @@ Muffins 是面向 Windows 11 24H2+ x64 的 Spotify 任务栏工具，使用 C#�
 | 系统磨砂、双行浮窗、长句动画和控件模板 | `Glass.cs`、`Styles.xaml` |
 | 进度预览、取消及提交 | `Seeking.cs` |
 | 发布版内存分场景采样 | `Profile.cs`，通过 `Muffins.exe --profile` 执行 |
-| 内置回归检查 | `Checks.cs`，通过 `Muffins.exe --test` 执行 |
+| 内置回归检查 | `Checks.cs`、`SurfaceChecks.cs`，通过 `Muffins.exe --test` 执行。附加参数见 README |
 
 ## 关键行为
 

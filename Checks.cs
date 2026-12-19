@@ -89,6 +89,7 @@ partial class Muffins
                 app.profiling = true;
                 app.prefs.Floating = false;
                 app.Build();
+                if (app.slider.IsMoveToPointEnabled) throw new Exception("Native slider consumes track clicks");
                 await app.Locate();
                 if (app.bar.IsVisible || app.transport.Count != 3) throw new Exception("Idle or dock controls");
                 result.Add("No song: hidden strip; transport controls only in panel");
@@ -108,6 +109,8 @@ partial class Muffins
                 app.player.State += app.Update;
                 app.prefs.Online = false;
                 await app.player.Refresh();
+                if (Environment.GetCommandLineArgs().Contains("--check-glass"))
+                    await app.CheckGlass(result);
                 app.ShowPanel(false);
                 await Task.Delay(1100);
                 app.Tick();
@@ -130,7 +133,9 @@ partial class Muffins
                 result.Add($"Session={app.player.Track != null} art={app.player.Cover != null} seek={app.player.CanSeek} length={app.player.Duration} cached synced lines={app.lyrics.Lines.Length}");
                 if (app.player.Track != null && app.player.Duration > 6)
                 {
-                    if (verifyPosition && app.player.CanSeek)
+                    if (app.player.CanSeek && Environment.GetCommandLineArgs().Contains("--verify-jump"))
+                        await app.CheckJump(result);
+                    else if (verifyPosition && app.player.CanSeek)
                     {
                         await app.player.Refresh();
                         double original = app.player.Position;
