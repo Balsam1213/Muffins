@@ -1,0 +1,53 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ControlTemplate x:Key="Switch" TargetType="CheckBox">
+        <DockPanel Background="Transparent">
+            <Border x:Name="Track" DockPanel.Dock="Right" Width="38" Height="22"
+                    CornerRadius="11" Background="#60848B99">
+                <Ellipse x:Name="Dot" Width="16" Height="16" Margin="3" HorizontalAlignment="Left"
+                         Fill="{TemplateBinding Foreground}"/>
+            </Border>
+            <ContentPresenter VerticalAlignment="Center"/>
+        </DockPanel>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Track" Property="Background" Value="{Binding Background, RelativeSource={RelativeSource TemplatedParent}}"/>
+                <Setter TargetName="Dot" Property="HorizontalAlignment" Value="Right"/>
+                <Setter TargetName="Dot" Property="Fill" Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}"/>
+            </Trigger>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Track" Property="Opacity" Value=".8"/>
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+    <ControlTemplate x:Key="Segment" TargetType="RepeatButton">
+        <Grid Background="Transparent">
+            <Border Height="4" CornerRadius="2" Background="{TemplateBinding Background}"/>
+        </Grid>
+    </ControlTemplate>
+    <ControlTemplate x:Key="Range" TargetType="Slider">
+        <Grid Background="Transparent" Height="22">
+            <Border Height="4" CornerRadius="2" Background="#558894A2"/>
+            <Track x:Name="PART_Track">
+                <Track.DecreaseRepeatButton>
+                    <RepeatButton Command="Slider.DecreaseLarge" Background="{TemplateBinding Foreground}" Template="{StaticResource Segment}"/>
+                </Track.DecreaseRepeatButton>
+                <Track.Thumb>
+                    <Thumb Width="12" Background="{TemplateBinding Foreground}">
+                        <Thumb.Template>
+                            <ControlTemplate TargetType="Thumb">
+                                <Grid Background="Transparent"><Ellipse Height="12" Fill="{TemplateBinding Background}"/></Grid>
+                            </ControlTemplate>
+                        </Thumb.Template>
+                    </Thumb>
+                </Track.Thumb>
+                <Track.IncreaseRepeatButton>
+                    <RepeatButton Command="Slider.IncreaseLarge" Background="Transparent" Template="{StaticResource Segment}"/>
+                </Track.IncreaseRepeatButton>
+            </Track>
+        </Grid>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".52"/></Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+</ResourceDictionary>

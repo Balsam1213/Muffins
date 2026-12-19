@@ -6,10 +6,12 @@ Muffins 是面向 Windows 11 24H2+ x64 的轻量 Spotify 任务栏播放器。�
 
 解压完整发布包后运行 `Muffins.exe`。在本机 Spotify 播放一首歌即可连接。再次运行 Muffins 会展开已有实例。
 
-- 点击封面或歌名展开面板。Esc 或点击面板外部收起。进度条在 Spotify 提供定位权限和有效范围时可拖动。
-- 选择「弹出浮窗」，拖动顶部空白或 Muffins 字样移动，靠近屏幕边缘时吸附。图钉开关置顶，「回任务栏」恢复停靠。
-- 任务栏空间不足、自动隐藏、全屏或无法识别边界时，使用托盘图标打开面板。右键可设置或退出。
-- 设置中可以切换任务栏歌词、字号、透明度、取色、联网和登录启动。启用登录启动后若移动程序，请在新位置重新开关该选项。
+- 未启动 Spotify 或尚无可用曲目时，仅保留 Muffins 托盘图标。点击可启动 Spotify、打开设置或退出。暂停保留播放条。
+- 任务栏只显示封面和当前歌词，暂无同步歌词时显示歌名。点击展开面板即可播放、暂停和切歌。Esc、向下箭头或点击外部收起。电源图标可完全退出。
+- 拖动进度条实时预览歌词，松手定位，Esc 取消。也可点击歌词跳转。没有定位权限时进度只读，无时间轴时可手动滚动歌词。
+- 选择「弹出浮窗」，拖动顶部或双行歌词移动，靠近屏幕边缘自动吸附。置顶时切换至其他应用会变为双行歌词，悬停约 300 毫秒展开，双击也可展开。「回任务栏」恢复停靠。
+- 任务栏空间不足、自动隐藏、全屏或无法识别边界时，用托盘图标打开面板。右键可设置或退出。
+- 设置提供背景不透明度、歌词字号、封面取色、减少动态效果、联网和登录启动。关闭 Windows 透明效果或使用高对比度时改用实色。首次升级会把原版默认 96% 不透明度改为 63%，其他数值保留。
 - 支持导入当前歌曲的 UTF-8 LRC，优先于缓存。歌词下的加减按钮按每次 0.2 秒调整该曲，同步提前用加号。
 - 默认向 LRCLIB 查询歌名、歌手、专辑和可用时长。联网可关闭。
 
@@ -24,15 +26,20 @@ Muffins 是面向 Windows 11 24H2+ x64 的轻量 Spotify 任务栏播放器。�
 使用 .NET 10 SDK，在项目根目录执行以下 PowerShell 命令。
 
 ```powershell
-dotnet publish -c Release -o dist/Muffins
-Start-Process .\dist\Muffins\Muffins.exe -ArgumentList --test -Wait
+dotnet publish -c Release -o dist/MuffinsGlass
+Start-Process .\dist\MuffinsGlass\Muffins.exe -ArgumentList --test -Wait
 Get-Content "$env:TEMP\Muffins-check.txt"
-Compress-Archive -Path dist/Muffins -DestinationPath dist/Muffins-win-x64.zip -Force
+Copy-Item README.md,CHANGELOG.md,AGENTS.md dist/MuffinsGlass
+Compress-Archive -Path dist/MuffinsGlass -DestinationPath dist/MuffinsGlass-win-x64.zip -Force
 ```
 
 测试涵盖布局、歌词解析和模拟服务响应，并打开面板读取当前 Spotify 会话。开启联网时可能查询当前曲目。播放器使用 Windows GSMTC，会话可用能力随客户端而变。任务栏通过 UI Automation 读取空位，系统更新可能影响边界识别。
 
+附加参数 `--test --verify-position` 会向当前可定位的 Spotify 会话提交一次当前位置请求。普通 `--test` 不发送播放指令。
+
 ## 内存验证
+
+运行 `Muffins.exe --profile` 自动测试任务栏、展开、浮窗、设置和返回任务栏，结果保存在 `%TEMP%\Muffins-profile.txt`。加 `--early` 可验证启动后立即展开。采样会显示窗口，建议先退出其他 Muffins 实例。
 
 用 Release 版连接正在播放的 Spotify，分别记录启动、任务栏常驻、展开歌词、切歌和收起后的工作集。以下命令每秒采样一次，单位为 MiB。
 
@@ -45,4 +52,4 @@ Compress-Archive -Path dist/Muffins -DestinationPath dist/Muffins-win-x64.zip -F
 }
 ```
 
-100 MiB 是常驻工作集目标。启动和首次收起面板后各检查一次，窗口空闲且工作集超过 85 MiB 时请求 Windows 回收驻留页。重新访问这些页面时，工作集会回升。比较不同版本时应同时查看私有提交量和持续使用后的工作集，避开刚回收后的瞬时低值。
+100 MiB 是常驻工作集目标。启动和首次收起面板后各检查一次，未拖动进度且工作集超过 85 MiB 时请求 Windows 回收驻留页。重新访问这些页面时，工作集会回升。比较不同版本时应同时查看私有提交量和持续使用后的工作集，避开刚回收后的瞬时低值。

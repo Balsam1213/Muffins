@@ -7,11 +7,11 @@ partial class Muffins
 {
     static SolidColorBrush Brush(string hex) => new((Color)ColorConverter.ConvertFromString(hex));
     readonly SolidColorBrush ink = Brush("#FFFFFF"), muted = Brush("#BAC2CE"), accent = Brush("#8DE8BF"), surface = Brush("#192123");
-    readonly Window bar = WindowFor(304, 48), panel = WindowFor(356, 452);
+    readonly Window bar = WindowFor(222, Dock.MaxHeight), panel = WindowFor(356, 452);
     readonly TextBlock title = new(), artist = new(), caption = new(), elapsed = new(), total = new(), offset = new();
     readonly Border card = new() { CornerRadius = new(21), Padding = new(20, 14, 20, 16) }, strip = new() { CornerRadius = new(9) };
-    readonly Border cover = new(), mini = new(), progress = new() { Height = 2, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
-    readonly StackPanel lines = new(), settings = new(), main = new(), adjust = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+    readonly Border cover = new(), mini = new();
+    readonly StackPanel body = new(), lines = new(), settings = new(), main = new(), adjust = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
     readonly ScrollViewer scroll = new() { Height = 163, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden };
     readonly Slider slider = new() { Minimum = 0, Maximum = 1, IsMoveToPointEnabled = true, Height = 22 };
     readonly List<Button> transport = new();
@@ -47,7 +47,7 @@ partial class Muffins
         };
         System.Windows.Automation.AutomationProperties.SetName(b, hint);
         var border = new FrameworkElementFactory(typeof(Border));
-        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(hint == "播放或暂停" ? 23 : 8));
         border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
         var content = new FrameworkElementFactory(typeof(ContentPresenter));
         content.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
@@ -59,47 +59,59 @@ partial class Muffins
         b.Click += (_, _) => action();
         return b;
     }
-    StackPanel Controls(bool small)
+    StackPanel Controls()
     {
         var p = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         foreach (var (key, glyph, hint) in new[] { ("previous", "\uE892", "上一首"), ("play", "\uE768", "播放或暂停"), ("next", "\uE893", "下一首") })
         {
-            var b = Btn(glyph, hint, () => player.Control(key), true, small ? 30 : 54);
-            if (key == "play") { b.Foreground = accent; b.FontSize = small ? 19 : 24; }
+            var b = Btn(glyph, hint, () => player.Control(key), true, 68);
+            if (key == "play") { b.Foreground = accent; b.FontSize = 24; b.Width = b.Height = 46;
+                var disk = Brush("#33889CB6");
+                b.Background = disk;
+                b.MouseLeave += (_, _) => b.Background = disk; }
             transport.Add(b);
             p.Children.Add(b);
         }
         return p;
     }
+    bool built;
     void Build()
     {
+        if (built) return;
+        built = true;
         bar.Title = "Muffins · 任务栏";
         panel.Title = "Muffins";
         bar.ShowActivated = false;
         Dock.Passive(bar);
+        HwndSource.FromHwnd(Dock.Handle(bar))!.AddHook(Messages);
         bar.Content = strip;
         var grid = new Grid { Margin = new(6, 0, 4, 0) };
         strip.Child = grid;
-        var row = new DockPanel();
-        var controls = Controls(true);
-        DockPanel.SetDock(controls, System.Windows.Controls.Dock.Right);
+        SetupGlass();
         mini.Width = mini.Height = 30;
         mini.CornerRadius = new(6);
         caption.FontWeight = FontWeights.SemiBold;
         caption.FontSize = 13;
         caption.Margin = new(9, 0, 6, 0);
         caption.VerticalAlignment = VerticalAlignment.Center;
-        caption.TextTrimming = TextTrimming.CharacterEllipsis;
+
         var target = new DockPanel { Cursor = Cursors.Hand, Background = Brushes.Transparent };
         target.MouseLeftButtonUp += (_, _) => ShowPanel(false);
-        Add(target, mini, caption);
-        Add(row, controls, target);
-        progress.Background = accent;
-        Add(grid, row, progress);
+        var viewport = new Canvas { ClipToBounds = true, VerticalAlignment = VerticalAlignment.Center, Height = 21 };
+        viewport.Children.Add(caption);
+        viewport.SizeChanged += (_, _) => { active = -2; Tick(); };
+        Add(target, mini, viewport);
+        grid.Children.Add(target);
         panel.Content = card;
-        panel.Deactivated += (_, _) => { if (!prefs.Floating && !dialog) panel.Hide(); };
-        panel.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { if (config) ShowPanel(false); else panel.Hide(); } };
-        var body = new StackPanel();
+        panel.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            if (dragging) EndSeek(false);
+            else if (config) ShowPanel(false);
+            else Fold();
+            e.Handled = true;
+        };
+
         card.Child = body;
         var head = new DockPanel { Background = Brushes.Transparent };
         head.MouseLeftButtonDown += (_, e) =>
@@ -113,7 +125,8 @@ partial class Muffins
         pop = Btn("弹出浮窗", "切换窗口模式", ToggleMode, false, 78);
         var tools = new StackPanel { Orientation = Orientation.Horizontal };
         DockPanel.SetDock(tools, System.Windows.Controls.Dock.Right);
-        Add(tools, pop, pin, Btn("\uE713", "设置 / 返回", () => ShowPanel(!config)), Btn("\uE711", "收起", () => panel.Hide()));
+        Add(tools, pop, pin, Btn("\uE713", "设置 / 返回", () => ShowPanel(!config)),
+            Btn("\uE70D", "收起", Fold), Btn("\uE7E8", "退出 Muffins", Quit));
         Add(head, tools, brand);
         Add(body, head, main, settings);
         var track = new DockPanel { Margin = new(0, 16, 0, 13) };
@@ -141,22 +154,15 @@ partial class Muffins
         total.HorizontalAlignment = HorizontalAlignment.Right;
         var times = new Grid();
         Add(times, elapsed, total);
-        slider.PreviewMouseLeftButtonDown += (_, _) => dragging = true;
-        slider.AddHandler(UIElement.MouseLeftButtonUpEvent, new MouseButtonEventHandler((_, _) =>
-        {
-            if (dragging) player.Control("seek", slider.Value);
-            dragging = false;
-        }), true);
-        slider.LostMouseCapture += (_, _) => panel.Dispatcher.BeginInvoke(() =>
-        {
-            if (dragging && Mouse.LeftButton == MouseButtonState.Released) player.Control("seek", slider.Value);
-            dragging = false;
-        });
-        slider.PreviewKeyUp += (_, _) => player.Control("seek", slider.Value);
-        Add(main, track, scroll, open, adjust, slider, times, Controls(false));
+        StyleRange(slider);
+        BindSeek();
+        Add(main, track, open, scroll, adjust, slider, times, Controls());
+        panel.Closing += (_, e) => { if (!quitting) { e.Cancel = true; Fold(); } };
         panel.IsVisibleChanged += (_, _) =>
         {
             if (panel.IsVisible) return;
+            hover.Stop(); leave.Stop();
+            if (dragging) EndSeek(false);
             lines.Children.Clear();
             if (!panelInitialized)
             {
@@ -166,6 +172,7 @@ partial class Muffins
         };
         Theme();
         UpdateMode();
+        Update();
     }
     void Theme()
     {
@@ -192,15 +199,27 @@ partial class Muffins
         accent.Color = c;
         ink.Color = light ? Color.FromRgb(26, 30, 34) : Colors.White;
         muted.Color = light ? Color.FromRgb(78, 85, 92) : Color.FromRgb(182, 189, 196);
-        byte Shade(byte x) => (byte)(light ? 232 + x * .13 : 16 + x * .08);
-        surface.Color = Color.FromRgb(Shade(c.R), Shade(c.G), Shade(c.B));
-        card.Background = strip.Background = surface;
+        surface.Color = light ? Color.FromRgb(244,247,252) : Color.FromRgb(16,25,42);
+        Glass(light);
         bar.Foreground = panel.Foreground = ink;
+        var prior = cover.Background as ImageBrush;
         mini.Background = cover.Background = player.Cover == null ? accent : new ImageBrush(player.Cover) { Stretch = Stretch.UniformToFill };
         mini.Child = cover.Child = null;
+        if (Motion && prior != null && !ReferenceEquals(prior.ImageSource, player.Cover))
+        {
+            foreach (var box in new[] { mini, cover })
+            {
+                if (!box.IsVisible) continue;
+                var layer = new Border { CornerRadius = box.CornerRadius, Background = prior };
+                box.Child = layer;
+                var fade = new DoubleAnimation(1,0,TimeSpan.FromMilliseconds(240));
+                fade.Completed += (_, _) => { if (box.Child == layer) box.Child = null; };
+                layer.BeginAnimation(UIElement.OpacityProperty,fade);
+            }
+        }
         if (player.Cover == null)
             foreach (var box in new[] { mini, cover })
                 box.Child = new TextBlock { Text = "♫", FontSize = box.Width * .55, Foreground = surface, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        panel.Opacity = bar.Opacity = Math.Clamp(prefs.Opacity, .5, 1);
+
     }
 }

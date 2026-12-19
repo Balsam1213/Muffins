@@ -9,10 +9,11 @@ class Preferences
     static readonly string FileName = Path.Combine(Folder, "settings.json");
     public bool Online { get; set; } = true;
     public bool Tint { get; set; } = true;
-    public bool ShowLine { get; set; }
+    public bool ReduceMotion { get; set; }
     public bool Pinned { get; set; } = true;
     public bool Floating { get; set; }
-    public double Opacity { get; set; } = .96;
+    public int LayoutVersion { get; set; }
+    public double Opacity { get; set; } = .63;
     public int Font { get; set; } = 18;
     public int? X { get; set; }
     public int? Y { get; set; }
@@ -20,7 +21,13 @@ class Preferences
     public static Preferences Load()
     {
         Directory.CreateDirectory(Folder);
-        try { return JsonSerializer.Deserialize<Preferences>(File.ReadAllText(FileName)) ?? new(); }
+        try
+        {
+            var p = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(FileName)) ?? new();
+            if (p.LayoutVersion == 0 && p.Opacity == .96) p.Opacity = .63;
+            p.LayoutVersion = 1;
+            return p;
+        }
         catch (Exception e) when (e is IOException or JsonException) { return new(); }
     }
     public void Save()

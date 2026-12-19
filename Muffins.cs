@@ -19,9 +19,10 @@ partial class Muffins : Application
     [STAThread]
     static int Main(string[] args)
     {
-        // Both surfaces are small and update at most five times per second.
+        // Avoid a dedicated GPU surface for two small windows.
         RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
-        if (args.Contains("--test")) return Checks.Run();
+        if (args.Contains("--profile")) return Profile(args.Contains("--early"));
+        if (args.Contains("--test")) return Checks.Run(args.Contains("--verify-position"));
         using var mutex = new Mutex(true, @"Local\Muffins.Player", out bool first);
         if (!first)
         {
@@ -43,36 +44,41 @@ partial class Muffins : Application
         app.Exit += (_, _) => { wait.Unregister(null); app.tray.Dispose(); app.prefs.Save(); };
         return app.Run();
     }
+    bool quitting;
+    void Quit() { quitting = true; Shutdown(); }
     void Start()
     {
         var menu = new Forms.ContextMenuStrip();
-        menu.Items.Add("打开面板", null, (_, _) => ShowPanel(false));
+        menu.Items.Add("打开面板", null, (_, _) => { if (player.Track == null) Launch(); else ShowPanel(false); });
         menu.Items.Add("设置", null, (_, _) => ShowPanel(true));
-        menu.Items.Add("退出 Muffins", null, (_, _) => Shutdown());
+        menu.Items.Add("退出 Muffins", null, (_, _) => Quit());
+        menu.Opening += (_, _) => menu.Items[0].Text = player.Track == null ? "打开 Spotify" : "打开面板";
         tray.ContextMenuStrip = menu;
         tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? System.Drawing.SystemIcons.Application;
         tray.Text = "Muffins";
-        tray.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) ShowPanel(false); };
+        tray.MouseClick += (_, e) =>
+        {
+            if (e.Button != Forms.MouseButtons.Left) return;
+            if (player.Track == null) menu.Show(Forms.Cursor.Position);
+            else ShowPanel(false);
+        };
         tray.Visible = true;
         File.WriteAllText(log, $"Tray ready {(DateTime.Now-Process.GetCurrentProcess().StartTime).TotalMilliseconds:0} ms\n");
-        Build();
-        HwndSource.FromHwnd(Dock.Handle(bar))!.AddHook(Messages);
-        SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(Theme);
+        SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(() => { if (built) Theme(); });
         SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(() =>
         {
-            generation++; bar.Hide(); if (panel.IsVisible && prefs.Floating) Snap();
+            generation++; if (built) bar.Hide(); if (panel.IsVisible && prefs.Floating) Snap();
         });
         player.Changed += Reload;
-        player.Artwork += Theme;
+        player.Artwork += () => { if (built) Theme(); };
         player.State += Update;
-        Reload();
-        Update();
-        if (prefs.Floating) ShowPanel(false);
-        _ = Locate();
+        player.Wake += () => Dispatcher.BeginInvoke(() => _ = player.Refresh());
+        timer.Interval = TimeSpan.FromSeconds(5);
         _ = player.Refresh();
         timer.Tick += (_, _) =>
         {
             _ = player.Refresh();
+            if (player.Track == null) return;
             if (bar.IsVisible && !Dock.Available(out _)) { generation++; bar.Hide(); }
             if (clock.ElapsedMilliseconds - last > 2000) _ = Locate();
             Tick();
@@ -89,10 +95,12 @@ partial class Muffins : Application
     {
         // Only after startup and the first use of the full panel. Never trim on a timer.
         await Task.Delay(5000);
-        if (dragging || panel.IsMouseOver || panel.IsActive) return;
+        // A pinned or immediately opened panel can stay active for hours.
+        // Defer while the thumb is down, but don't miss the one startup cleanup.
+        for (int i = 0; dragging && i < 10; i++) await Task.Delay(500);
         await Dispatcher.InvokeAsync(() =>
         {
-            if (!dragging && !panel.IsActive && !panel.IsMouseOver && Environment.WorkingSet > 85L * 1024 * 1024)
+            if (!dragging && Environment.WorkingSet > 85L * 1024 * 1024)
                 K32EmptyWorkingSet(-1);
         }, DispatcherPriority.ApplicationIdle);
     }
@@ -115,14 +123,24 @@ partial class Muffins : Application
     }
     async Task Locate()
     {
-        if (locating || prefs.Floating) return;
+        if (!built || player.Track == null || locating || prefs.Floating) return;
         locating = true;
         int id = generation;
         var r = await Task.Run(Dock.Read);
         last = clock.ElapsedMilliseconds;
         locating = false;
-        if (id != generation || prefs.Floating || r.IsEmpty || !Dock.Available(out _)) { bar.Hide(); return; }
-        if (!bar.IsVisible) bar.Show();
+        if (player.Track == null || id != generation || prefs.Floating || r.IsEmpty || !Dock.Available(out _)) { bar.Hide(); return; }
+        PlaceStrip(r);
+    }
+    void PlaceStrip(Rect r)
+    {
+        double scale = VisualTreeHelper.GetDpi(bar).DpiScaleY;
+        mini.Width = mini.Height = Math.Min(30, r.Height / scale - 4);
+        if (!bar.IsVisible)
+        {
+            Dock.Move(bar, r);
+            bar.Show();
+        }
         Dock.Move(bar, r);
     }
     void Launch()
@@ -136,11 +154,16 @@ partial class Muffins : Application
     }
     void Update()
     {
+        if (!built) return;
         bool idle = player.Track == null;
+        foreach (UIElement child in main.Children)
+            if (child != main.Children[0] && child != adjust && child != open)
+                child.Visibility = idle ? Visibility.Collapsed : Visibility.Visible;
         title.Text = player.Track?.Title ?? "等待 Spotify";
         caption.ToolTip = player.Track is { } s ? s.Title + " · " + s.Artist : "点击打开 Muffins";
         artist.Text = player.Track?.Artist ?? "播放一首歌后自动连接";
         open.Visibility = idle ? Visibility.Visible : Visibility.Collapsed;
+        if (!player.CanSeek && dragging) EndSeek(false);
         slider.IsEnabled = player.CanSeek;
         slider.Maximum = Math.Max(1, player.Duration);
         for (int i = 0; i < transport.Count; i++)
@@ -150,18 +173,38 @@ partial class Muffins : Application
             b.Opacity = b.IsEnabled ? 1 : .35;
             if (i % 3 == 1) b.Content = player.Playing ? "\uE769" : "\uE768";
         }
+        if (Synced != lastSynced) { lastSynced = Synced; RenderLyrics(); }
+        if (lastPlaying != player.Playing) { lastPlaying = player.Playing; active = -2; }
         Tick();
     }
+    bool lastPlaying, lastSynced;
     async void Reload()
     {
-        dragging = false;
+        if (!built && player.Track == null) return;
+        Build();
+        pending = null;
+        seekId++;
+        EndSeek(false);
+        generation++;
+        bool idle = player.Track == null;
+        timer.Interval = idle ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(200);
+        if (idle)
+        {
+            bar.Hide();
+            if (!config) panel.Hide();
+            barPan.BeginAnimation(TranslateTransform.XProperty, null);
+            pan.BeginAnimation(TranslateTransform.XProperty, null);
+            current.Text = upcoming.Text = "";
+        }
+        else if (prefs.Floating && !panel.IsVisible) ShowPanel(false);
+        else if (!prefs.Floating) _ = Locate();
         lookup?.Cancel();
         lookup?.Dispose();
-        lookup = new();
-        var token = lookup.Token;
+        lookup = idle ? null : new();
         lyrics = Lyrics.Parse(player.Track == null ? "" : "正在读取歌词…");
         RenderLyrics();
-        if (player.Track is not { } song) return;
+        if (player.Track is not { } song || lookup == null) return;
+        var token = lookup.Token;
         try
         {
             var result = await Lyrics.Load(song, prefs.Online, token);
@@ -190,52 +233,81 @@ partial class Muffins : Application
     {
         lines.Children.Clear();
         active = -2;
-        if (!panel.IsVisible || config) return;
+        if (!panel.IsVisible || config || compact) { Tick(); return; }
         scroll.ScrollToTop();
         adjust.Visibility = Synced ? Visibility.Visible : Visibility.Collapsed;
-        lines.Margin = new Thickness(0, Synced ? 65 : 6, 0, Synced ? 65 : 6);
-        foreach (string line in Synced ? lyrics.Lines.Select(l => l.Text) : new[] { lyrics.Plain })
-            lines.Children.Add(new TextBlock
+        if (!Synced)
+        {
+            lines.Margin = new(0, 6, 0, 6);
+            lines.Children.Add(new TextBlock { Text = lyrics.Plain, TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center, FontSize = prefs.Font, Foreground = muted });
+        }
+        else
+        {
+            lines.Margin = new(0);
+            // Reuse three rows even for very long LRC files.
+            for (int i = -1; i <= 1; i++)
             {
-                Text = line,
-                TextWrapping = TextWrapping.Wrap,
-                TextAlignment = TextAlignment.Center,
-                FontSize = prefs.Font,
-                Foreground = muted,
-                Margin = new(0, 4, 0, 4)
-            });
+                var row = new TextBlock {
+                    VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Center,
+                    TextWrapping = i == 0 ? TextWrapping.Wrap : TextWrapping.NoWrap,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    FontSize = i == 0 ? prefs.Font : prefs.Font * .79,
+                    FontWeight = i == 0 ? FontWeights.SemiBold : FontWeights.Normal,
+                    Foreground = i == 0 ? ink : muted, Tag = i
+                };
+                row.MouseLeftButtonUp += (_, _) =>
+                {
+                    int at = active + (int)row.Tag;
+                    if (player.CanSeek && at >= 0 && at < lyrics.Lines.Length)
+                        CommitSeek(Math.Clamp((lyrics.Lines[at].Ms - Offset)/1000d, 0, player.Duration));
+                };
+                lines.Children.Add(new Border { Height = i == 0 ? 77 : 43, Child = row, ClipToBounds = true });
+            }
+        }
+        Tick();
     }
     void Tick()
     {
-        double pos = player.Position;
-        int index = -1;
-        if (Synced && (prefs.ShowLine || panel.IsVisible))
+        double pos = DisplayPosition();
+        double ms = pos * 1000 + Offset;
+        int index = Synced ? Array.FindLastIndex(lyrics.Lines, l => l.Ms <= ms) : -1;
+        string At(int i) => i >= 0 && i < lyrics.Lines.Length ? lyrics.Lines[i].Text.Replace('\n',' ') : "";
+        string value = At(index);
+        if (string.IsNullOrWhiteSpace(value)) value = title.Text;
+        if (panel.IsVisible && !config && !compact)
         {
-            double time = pos * 1000 + Offset;
-            index = Array.FindLastIndex(lyrics.Lines, l => l.Ms <= time);
+            if (!dragging) slider.Value = pos;
+            static string Stamp(double s) => $"{(int)s / 60}:{(int)s % 60:00}";
+            elapsed.Text = player.Duration > 0 ? Stamp(slider.Value) : "–:––";
+            total.Text = player.Duration > 0 ? Stamp(player.Duration) : "–:––";
         }
-        string? line = index >= 0 ? lyrics.Lines[index].Text : null;
-        caption.Text = prefs.ShowLine && !string.IsNullOrWhiteSpace(line) ? line.Replace('\n', ' ') : title.Text;
-        progress.Width = player.Duration > 0 ? Math.Max(0, strip.ActualWidth - 12) * pos / player.Duration : 0;
-        if (!panel.IsVisible || config) return;
-        if (!dragging) slider.Value = pos;
-        static string Stamp(double s) => $"{(int)s / 60}:{(int)s % 60:00}";
-        elapsed.Text = player.Duration > 0 ? Stamp(slider.Value) : "–:––";
-        total.Text = player.Duration > 0 ? Stamp(player.Duration) : "–:––";
-        if (index == active) return;
-        offset.Text = $"{Offset / 1000d:+0.0;-0.0;0.0} 秒";
+        if (index == active && caption.Text == value && !dragging) return;
+        bool changed = index != active;
         active = index;
-        for (int i = 0; i < lines.Children.Count; i++)
+        double start = index >= 0 ? lyrics.Lines[index].Ms : ms;
+        double end = index + 1 < lyrics.Lines.Length ? lyrics.Lines[index+1].Ms : player.Duration*1000;
+        double span = index < 0 ? 0 : (end-start)/1000;
+        Follow(caption, barPan, value, Math.Max(0,strip.ActualWidth - 57), (ms-start)/1000, span);
+        if (!panel.IsVisible || config) return;
+        if (compact)
         {
-            var block = (TextBlock)lines.Children[i];
-            block.Foreground = i == index ? accent : muted;
-            block.FontWeight = i == index ? FontWeights.Bold : FontWeights.Normal;
-            if (i != index) continue;
-            scroll.UpdateLayout();
-            var y = block.TranslatePoint(new Point(), scroll).Y;
-            scroll.ScrollToVerticalOffset(scroll.VerticalOffset + y + (block.ActualHeight - scroll.ViewportHeight) / 2);
-            block.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.6, 1, TimeSpan.FromMilliseconds(180)));
+            current.FontSize = prefs.Font;
+            upcoming.FontSize = Math.Min(18,prefs.Font * .79);
+            upcoming.Text = Synced ? At(index + 1) : artist.Text;
+            Follow(current, pan, value, panel.Width-44, (ms-start)/1000, span);
+            return;
         }
-        if (index < 0) scroll.ScrollToTop();
+        offset.Text = $"{Offset / 1000d:+0.0;-0.0;0.0} 秒";
+        if (!changed || !Synced || lines.Children.Count != 3) return;
+        for (int i = 0; i < 3; i++)
+        {
+            var block = (TextBlock)((Border)lines.Children[i]).Child;
+            block.Text = At(index + i - 1);
+            var shift = new TranslateTransform();
+            block.RenderTransform = shift;
+            if (!dragging && Motion && pending == null)
+                shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(9,0,TimeSpan.FromMilliseconds(200)));
+        }
     }
 }

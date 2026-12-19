@@ -1,12 +1,21 @@
 partial class Muffins
 {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    readonly ResourceDictionary styles = new() { Source = new Uri("/Muffins;component/Styles.xaml", UriKind.Relative) };
+    void StyleRange(Slider range)
+    {
+        range.Template = (ControlTemplate)styles["Range"];
+        range.Foreground = accent;
+    }
     void BuildSettings()
     {
         settings.Margin = new(0, 12, 0, 0);
         void Option(string name, bool value, Action<bool> apply)
         {
             var check = new CheckBox { Content = name, IsChecked = value, Foreground = ink, FontSize = 14, Margin = new(1, 6, 0, 6) };
+            check.Template = (ControlTemplate)styles["Switch"];
+            check.Background = accent;
+            check.BorderBrush = surface;
             check.Click += (_, _) =>
             {
                 try { apply(check.IsChecked == true); prefs.Save(); }
@@ -14,7 +23,7 @@ partial class Muffins
             };
             settings.Children.Add(check);
         }
-        Option("任务栏显示当前歌词", prefs.ShowLine, v => prefs.ShowLine = v);
+        Option("减少动态效果", prefs.ReduceMotion, v => { prefs.ReduceMotion = v; active = -2; Tick(); });
         Option("从封面取色", prefs.Tint, v => { prefs.Tint = v; Theme(); });
         Option("联网查询歌词 · LRCLIB", prefs.Online, v => { prefs.Online = v; Reload(); });
         Option("登录 Windows 时启动", Registry.CurrentUser.OpenSubKey(RunKey)?.GetValue("Muffins") != null, v =>
@@ -27,6 +36,7 @@ partial class Muffins
         {
             var label = new TextBlock { Foreground = muted, Margin = new(0, 9, 0, 4) };
             var range = new Slider { Minimum = min, Maximum = max, Value = value, IsSnapToTickEnabled = true };
+            StyleRange(range);
             label.Text = name + "  " + Math.Round(value);
             range.ValueChanged += (_, _) =>
             {
@@ -36,7 +46,7 @@ partial class Muffins
             };
             Add(settings, label, range);
         }
-        Range("窗口不透明度 (%)", 50, 100, prefs.Opacity * 100, v => panel.Opacity = bar.Opacity = prefs.Opacity = v / 100d);
+        Range("背景不透明度 (%)", 50, 100, prefs.Opacity * 100, v => { prefs.Opacity = v / 100d; Theme(); });
         Range("歌词字号", 12, 28, prefs.Font, v => { prefs.Font = v; RenderLyrics(); });
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new(0, 13, 0, 0) };
         Add(actions, Btn("导入本曲 LRC", "导入歌词", Import, false, 112),
@@ -81,6 +91,7 @@ partial class Muffins
         var a = Forms.Screen.FromHandle(Dock.Handle(panel)).WorkingArea;
         var r = SnapToArea(Dock.Bounds(panel), a, VisualTreeHelper.GetDpi(panel).DpiScaleX);
         Dock.Move(panel, r);
+        if (profiling) return;
         prefs.X = (int)r.X;
         prefs.Y = (int)r.Y;
         prefs.Save();
@@ -96,8 +107,12 @@ partial class Muffins
         r.Y = Math.Clamp(r.Y, a.Top, Math.Max(a.Top, a.Bottom - r.Height));
         return r;
     }
-    void ShowPanel(bool options)
+    void ShowPanel(bool options, bool peek = false)
     {
+        Build();
+        hover.Stop(); leave.Stop();
+        preview = peek;
+        ResizePanel(false);
         config = options;
         if (config && settings.Children.Count == 0) BuildSettings();
         settings.Visibility = options ? Visibility.Visible : Visibility.Collapsed;
@@ -116,8 +131,14 @@ partial class Muffins
             Dock.Move(panel, r);
             if (prefs.Floating) Snap();
         }
-        panel.Activate();
-        panel.Focus();
+        if (!peek) { panel.Activate(); panel.Focus(); }
+        if (Motion)
+        {
+            var glide = new TranslateTransform();
+            body.RenderTransform = glide;
+            glide.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(10,0,TimeSpan.FromMilliseconds(185))
+                { EasingFunction = new System.Windows.Media.Animation.QuadraticEase() });
+        }
         active = -2;
         Tick();
     }

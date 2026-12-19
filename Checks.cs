@@ -37,7 +37,7 @@ static class Checks
         }
         finally { dir.Delete(true); }
     }
-    public static int Run()
+    public static int Run(bool verifyPosition)
     {
         var result = new List<string>();
         foreach (var scale in new[] { 1, 1.25, 1.5, 1.75, 2 })
@@ -49,7 +49,16 @@ static class Checks
                 if (x == 1320 ? !r.IsEmpty : r.IsEmpty || r.Left < x * scale || r.Right > 1400 * scale) return 1;
             }
         }
-        result.Add("15 layout tests passed");
+        foreach (var scale in new[] { 1, 1.25, 1.5, 1.75, 2 })
+        foreach (var height in new[] { 32, 40, 48, 49, 56 })
+        {
+            var bounds = new Rect(0, 960, 1600 * scale, Math.Ceiling(height * scale));
+            var r = Dock.Fit(bounds, 300, 1400 * scale, scale);
+            double above = r.Top - bounds.Top, below = bounds.Bottom - r.Bottom;
+            if (r.IsEmpty || Math.Min(above,below) < 4 * scale || Math.Abs(above-below) > 1 ||
+                r.Height > 40 * scale) return 5;
+        }
+        result.Add("15 horizontal and 25 vertical layout tests passed");
         var left = new System.Drawing.Rectangle(-1920, 0, 1920, 1040);
         var primary = new System.Drawing.Rectangle(0, 0, 2560, 1528);
         var floating = Muffins.SnapToArea(new Rect(-1910, 6, 356, 452), left, 1);
@@ -65,19 +74,35 @@ static class Checks
         CheckLyrics().GetAwaiter().GetResult();
         result.Add("Sync, plain, instrumental, missing, offline, cache and override passed");
         result.Add("Taskbar: " + Dock.Read());
-        return Muffins.CheckWindows(result);
+        return Muffins.CheckWindows(result, verifyPosition);
     }
 }
 partial class Muffins
 {
-    internal static int CheckWindows(List<string> result)
+    internal static int CheckWindows(List<string> result, bool verifyPosition)
     {
         var app = new Muffins { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Startup += async (_, _) =>
         {
             try
             {
+                app.profiling = true;
+                app.prefs.Floating = false;
                 app.Build();
+                await app.Locate();
+                if (app.bar.IsVisible || app.transport.Count != 3) throw new Exception("Idle or dock controls");
+                result.Add("No song: hidden strip; transport controls only in panel");
+                var slot = await Task.Run(Dock.Read);
+                if (!slot.IsEmpty && Dock.Available(out _))
+                {
+                    app.PlaceStrip(slot);
+                    await Task.Delay(350);
+                    var actual = Dock.Bounds(app.bar);
+                    var area = Forms.Screen.PrimaryScreen!;
+                    result.Add($"Live strip={actual}, work bottom={area.WorkingArea.Bottom}, screen bottom={area.Bounds.Bottom}");
+                    app.bar.Hide();
+                    if (actual != slot) throw new Exception($"Unexpected strip bounds, expected {slot}");
+                }
                 app.player.Changed += app.Reload;
                 app.player.Artwork += app.Theme;
                 app.player.State += app.Update;
@@ -103,8 +128,56 @@ partial class Muffins
                     }
                 }
                 result.Add($"Session={app.player.Track != null} art={app.player.Cover != null} seek={app.player.CanSeek} length={app.player.Duration} cached synced lines={app.lyrics.Lines.Length}");
+                if (app.player.Track != null && app.player.Duration > 6)
+                {
+                    if (verifyPosition && app.player.CanSeek)
+                    {
+                        await app.player.Refresh();
+                        double original = app.player.Position;
+                        bool playing = app.player.Playing;
+                        bool accepted = await app.player.Seek(original);
+                        await Task.Delay(500);
+                        await app.player.Refresh();
+                        result.Add($"Same-position seek accepted={accepted}, delta={app.player.Position-original:F2}s, playing={playing}->{app.player.Playing}");
+                    }
+                    if (app.player.Track == null) throw new Exception("Session changed during preview test");
+                    app.lyrics = Lyrics.Parse("[00:00]起点\n[00:02]中间句\n[00:04]最后一句很长很长很长很长很长很长很长很长很长很长很长");
+                    app.prefs.Offsets.Clear();
+                    app.RenderLyrics();
+                    app.dragging = true;
+                    foreach (int pos in new[] { 0, 2, 5, 2, 0 })
+                    {
+                        app.slider.Value = pos;
+                        app.Tick();
+                        if (app.active != pos / 2 || app.caption.Text != app.lyrics.Lines[pos/2].Text ||
+                            ((TextBlock)((Border)app.lines.Children[1]).Child).Text != app.caption.Text)
+                            throw new Exception("Scrub mismatch");
+                    }
+                    app.prefs.Offsets[app.player.Track.Key] = 2200;
+                    app.Tick();
+                    if (app.active != 1) throw new Exception("Seek offset");
+                    app.prefs.Offsets.Clear();
+                    app.EndSeek(false);
+                    app.prefs.Floating = true;
+                    app.prefs.Pinned = true;
+                    app.CollapseLyrics();
+                    app.panel.UpdateLayout();
+                    if (!app.compact || app.current.Text != app.caption.Text || app.lines.Children.Count != 0)
+                        throw new Exception("Compact view");
+                    await Task.Delay(300);
+                    app.ShowPanel(false,true);
+                    if (app.compact || app.lines.Children.Count != 3) throw new Exception("Expand");
+                    app.prefs.Floating = false;
+                    result.Add("Synthetic lyrics forward/back/abort + two-line compact/reopen passed");
+                }
+                else
+                {
+                    await app.Locate();
+                    if (app.player.Track == null && app.bar.IsVisible) throw new Exception("Idle bar");
+                }
                 app.ShowPanel(true);
                 app.panel.UpdateLayout();
+                await Task.Delay(300);
                 result.Add($"Settings height={app.settings.ActualHeight} panel={app.panel.ActualHeight}");
                 app.ShowPanel(false);
                 app.panel.UpdateLayout();

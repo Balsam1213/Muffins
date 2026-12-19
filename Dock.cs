@@ -76,13 +76,18 @@ static class Dock
         }
         return true;
     }
+    public const int MaxHeight = 40;
     public static Rect Fit(Rect bar, double apps, double tray, double scale)
     {
         var end = tray - 8 * scale;
-        var width = Math.Min(304 * scale, end - apps - 12 * scale);
-        if (scale <= 0 || apps <= bar.Left || tray >= bar.Right || width < 212 * scale || bar.Height < 32 * scale)
+        var width = Math.Min(222 * scale, end - apps - 12 * scale);
+        if (scale <= 0 || apps <= bar.Left || tray >= bar.Right || width < 156 * scale || bar.Height < 32 * scale)
             return Rect.Empty;
-        return new Rect(Math.Round(end - width), bar.Y, Math.Floor(width), bar.Height);
+        // UIA and SetWindowPos both use physical pixels. Round inward on odd heights.
+        double inset = Math.Ceiling(4 * scale);
+        double height = Math.Floor(Math.Min(MaxHeight * scale, bar.Height - 2 * inset));
+        double top = Math.Ceiling(bar.Top + (bar.Height - height) / 2);
+        return new Rect(Math.Round(end - width), top, Math.Floor(width), height);
     }
     public static Rect Read()
     {

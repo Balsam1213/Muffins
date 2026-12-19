@@ -40,7 +40,12 @@ class Player
     long lastScan;
     void Info(Session s, PlaybackInfoChangedEventArgs e) => dirty = true;
     void Time(Session s, TimelinePropertiesChangedEventArgs e) => dirty = true;
-    void Metadata(Session s, MediaPropertiesChangedEventArgs e) => media = true;
+    public event Action? Wake;
+    void Metadata(Session s, MediaPropertiesChangedEventArgs e)
+    {
+        media = true;
+        Wake?.Invoke();
+    }
     static bool Spotify(Session s)
     {
         var id = s.SourceAppUserModelId;
@@ -83,7 +88,7 @@ class Player
             if (manager == null)
             {
                 manager = await Manager.RequestAsync();
-                manager.SessionsChanged += (_, _) => rescan = true;
+                manager.SessionsChanged += (_, _) => { rescan = true; Wake?.Invoke(); };
             }
             if (Environment.TickCount64 - lastScan >= 4000 || rescan)
             {
@@ -110,16 +115,23 @@ class Player
             timeline = t.EndTime > t.StartTime && t.LastUpdatedTime.Year > 2000 ? t : null;
             var song = p != null ? new Song(p.Title, p.Artist, p.AlbumTitle, (int)Math.Round(Duration))
                 : Track is null ? null : Track with { Seconds = (int)Math.Round(Duration) };
+            if (string.IsNullOrWhiteSpace(song?.Title) ||
+                info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed)
+                song = null;
             if (song != Track)
             {
                 Track = song;
+                version++;
+                if (Cover != null)
+                {
+                    Cover = null;
+                    if (song == null || p?.Thumbnail == null) Artwork?.Invoke();
+                }
                 Changed?.Invoke();
             }
-            if (p != null && (Cover == null || coverTrack != song))
+            if (song != null && p != null && (Cover == null || coverTrack != song))
             {
                 coverTrack = song;
-                Cover = null;
-                Artwork?.Invoke();
                 _ = GetCover(p, ++version);
             }
             State?.Invoke();
@@ -153,9 +165,21 @@ class Player
             Cover = bitmap;
             Artwork?.Invoke();
         }
-        catch (Exception e) { Trace.WriteLine(e); }
+        catch (Exception e) { Trace.WriteLine(e); if (id == version) Artwork?.Invoke(); }
     }
-    public async void Control(string action, double seconds = 0)
+    public async Task<bool> Seek(double seconds)
+    {
+        if (session is not { } current || !CanSeek) return false;
+        var t = timeline!;
+        try
+        {
+            return await current.TryChangePlaybackPositionAsync(Math.Clamp(
+                (t.StartTime + TimeSpan.FromSeconds(seconds)).Ticks, t.MinSeekTime.Ticks, t.MaxSeekTime.Ticks));
+        }
+        catch (Exception e) { Trace.WriteLine(e); return false; }
+        finally { dirty = true; }
+    }
+    public async void Control(string action)
     {
         var s = session;
         if (s == null) return;
@@ -169,11 +193,6 @@ class Player
                     if (controls!.IsPlayPauseToggleEnabled) await s.TryTogglePlayPauseAsync();
                     else if (Playing) await s.TryPauseAsync();
                     else await s.TryPlayAsync();
-                    break;
-                case "seek" when CanSeek:
-                    var t = timeline!;
-                    await s.TryChangePlaybackPositionAsync(Math.Clamp((t.StartTime + TimeSpan.FromSeconds(seconds)).Ticks,
-                        t.MinSeekTime.Ticks, t.MaxSeekTime.Ticks));
                     break;
             }
         }
