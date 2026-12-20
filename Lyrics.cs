@@ -43,6 +43,9 @@ class Preferences
 record Line(int Ms, string Text);
 record Lyrics(Line[] Lines, string Plain)
 {
+    public bool CanRetry { get; private init; }
+    public static Lyrics Unavailable(string status) => new([], status) { CanRetry = true };
+
     static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(9) };
     static readonly Regex Timestamp = new(@"\[(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?\]");
     public static Lyrics Parse(string text)
@@ -201,20 +204,27 @@ record Lyrics(Line[] Lines, string Plain)
         var legacy = Path.Combine(folder, song.Key + ".lrc");
         var cache = Path.Combine(folder, song.Key + ".txt");
         foreach (var file in new[] { local, legacy }.Distinct())
-            if (File.Exists(file)) return Parse(await File.ReadAllTextAsync(file, token));
+        {
+            if (!File.Exists(file)) continue;
+            var imported = Parse(await File.ReadAllTextAsync(file, token));
+            if (!string.IsNullOrWhiteSpace(imported.Plain)) return imported;
+        }
 
         Lyrics? cached = File.Exists(cache) ? Parse(await File.ReadAllTextAsync(cache, token)) : null;
+        if (cached != null && string.IsNullOrWhiteSpace(cached.Plain)) cached = null;
         if (cached != null && (!refresh || !online)) return cached;
-        if (!online) return Parse("联网歌词已关闭");
+        if (!online) return Unavailable("联网歌词已关闭");
         if (string.IsNullOrWhiteSpace(song.Artist) || string.IsNullOrWhiteSpace(song.Title))
-            return Parse("曲目信息不足，无法查询歌词");
+            return Unavailable("曲目信息不足，无法查询歌词");
         if (DateTime.UtcNow.Ticks < Interlocked.Read(ref retryAt))
-            return cached ?? Parse("歌词服务繁忙，稍后可重新查询");
+            return cached ?? Unavailable("歌词服务繁忙，稍后可重试");
         try
         {
             var (text, status) = await Search(song, client ?? Client, token);
             token.ThrowIfCancellationRequested();
-            if (text == null) return cached ?? Parse(status);
+            if (text == null) return cached ?? Unavailable(status);
+            var parsed = Parse(text);
+            if (string.IsNullOrWhiteSpace(parsed.Plain)) return cached ?? Unavailable("暂无匹配歌词");
             // Replace a successful cache atomically. Cancellation and failed matches leave it intact.
             string temp = cache + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
@@ -229,25 +239,25 @@ record Lyrics(Line[] Lines, string Plain)
                 try { File.Delete(temp); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Trace.WriteLine(e); }
             }
-            return Parse(text);
+            return parsed;
         }
         catch (HttpRequestException e) when ((int?)e.StatusCode is 429 or 503)
         {
-            return cached ?? Parse("歌词服务繁忙，稍后可重新查询");
+            return cached ?? Unavailable("歌词服务繁忙，稍后可重试");
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            return cached ?? Parse("歌词查询超时，可重新查询");
+            return cached ?? Unavailable("歌词查询超时");
         }
         catch (HttpRequestException e)
         {
             Trace.WriteLine(e);
-            return cached ?? Parse("无法连接歌词服务，可重新查询");
+            return cached ?? Unavailable("无法连接歌词服务");
         }
         catch (JsonException e)
         {
             Trace.WriteLine(e);
-            return cached ?? Parse("歌词服务返回异常，可重新查询");
+            return cached ?? Unavailable("歌词服务返回异常");
         }
     }
 }

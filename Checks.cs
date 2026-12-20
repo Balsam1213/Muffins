@@ -32,14 +32,16 @@ static class Checks
         try
         {
             const string meta = """{"trackName":"Test","artistName":"Artist","albumName":"Album","duration":120,""";
-            if ((await Load("")).Plain != "暂无匹配歌词") throw new Exception("404");
+            var missing = await Load("");
+            if (missing.Plain != "暂无匹配歌词" || !missing.CanRetry) throw new Exception("404");
             if (!(await Load("offline")).Plain.StartsWith("无法连接")) throw new Exception("Connection");
             if ((await Load(meta + """ "syncedLyrics":"[00:02]Line"}""")).Lines.Length != 1) throw new Exception("Sync");
             if ((await Load("offline", false)).Lines.Length != 1) throw new Exception("Cache");
             File.WriteAllText(Path.Combine(dir.FullName, song.Key + ".lrc"), "[00:03.5]Local");
             if ((await Load("offline", false)).Lines.Single().Text != "Local") throw new Exception("Override");
             song = song with { Seconds = 121 };
-            if ((await Load(meta + """ "plainLyrics":"Text"}""")).Plain != "Text") throw new Exception("Plain");
+            var text = await Load(meta + """ "plainLyrics":"Text"}""");
+            if (text.Plain != "Text" || text.CanRetry) throw new Exception("Plain");
             song = song with { Seconds = 122 };
             if ((await Load(meta + """ "instrumental":true}""")).Plain != "纯音乐") throw new Exception("Instrumental");
 
@@ -200,7 +202,7 @@ partial class Muffins
                 app.profiling = true;
                 app.prefs.Floating = false;
                 app.Build();
-                if (app.adjust.Visibility != Visibility.Collapsed)
+                if (app.syncAdjust.Visibility != Visibility.Collapsed || app.refreshLyrics.Visibility != Visibility.Collapsed)
                     throw new Exception("Lyrics controls should be hidden without a track");
                 if (app.slider.IsMoveToPointEnabled) throw new Exception("Native slider consumes track clicks");
                 await app.Locate();
@@ -275,18 +277,36 @@ partial class Muffins
                     }
                 }
                 result.Add($"Session={app.player.Track != null} art={app.player.Cover != null} seek={app.player.CanSeek} length={app.player.Duration} cached synced lines={app.lyrics.Lines.Length}");
-                if (app.player.Track != null && app.player.Duration > 6)
+                if (app.player.Track != null)
                 {
-                    app.lyrics = Lyrics.Parse("暂无匹配歌词");
+                    var originalLyrics = app.lyrics;
+                    foreach (var state in new[] { "正在读取歌词…", "纯音乐", "纯文本歌词", "[00:02]同步歌词" })
+                    {
+                        app.lyrics = Lyrics.Parse(state);
+                        app.RenderLyrics();
+                        if (app.refreshLyrics.IsVisible || app.lyricStatus.IsVisible)
+                            throw new Exception("Refresh should only be visible after an unsuccessful lookup");
+                    }
+                    app.lyrics = Lyrics.Unavailable("暂无匹配歌词");
                     app.RenderLyrics();
                     app.panel.UpdateLayout();
-                    if (!app.refreshLyrics.IsVisible || !app.refreshLyrics.IsEnabled || app.syncAdjust.IsVisible)
-                        throw new Exception("Refresh not accessible on the player without synced lyrics");
+                    var center = app.refreshLyrics.TranslatePoint(
+                        new Point(app.refreshLyrics.ActualWidth / 2, app.refreshLyrics.ActualHeight / 2), app.lyricArea);
+                    if (!app.refreshLyrics.IsVisible || !app.refreshLyrics.IsEnabled || app.syncAdjust.IsVisible ||
+                        (string?)app.refreshLyrics.Content != "\uE72C" ||
+                        Math.Abs(center.X - app.lyricArea.ActualWidth / 2) > 1 ||
+                        Math.Abs(center.Y - app.lyricArea.ActualHeight / 2) > 1)
+                        throw new Exception("Expected an icon-only refresh button centered in the empty lyrics area");
                     var previousLookup = app.lookup;
                     app.refreshLyrics.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     if (app.lookup == previousLookup) throw new Exception("Refresh did not start a new lookup");
                     app.lookup?.Cancel();
-                    result.Add("Main panel lyrics refresh visible and clickable without synced lyrics");
+                    app.lyrics = originalLyrics;
+                    app.RenderLyrics();
+                    result.Add($"Lyrics refresh icon centered at {center.X:F1},{center.Y:F1}; click starts lookup; hidden for loading, plain, synced and instrumental lyrics");
+                }
+                if (app.player.Track != null && app.player.Duration > 6)
+                {
                     if (app.player.CanSeek && Environment.GetCommandLineArgs().Contains("--verify-jump"))
                         await app.CheckJump(result);
                     else if (verifyPosition && app.player.CanSeek)
@@ -344,7 +364,8 @@ partial class Muffins
                 app.panel.Hide();
                 if (app.lines.Children.Count != 0) throw new Exception("Hidden lyrics retained");
                 app.ShowPanel(false);
-                if (app.lines.Children.Count == 0) throw new Exception("Lyrics not recreated");
+                if (app.lines.Children.Count == 0 && !app.refreshLyrics.IsVisible)
+                    throw new Exception("Lyrics or retry action not recreated");
                 app.panel.Hide();
                 result.Add("Panel hide/reopen passed");
                 app.Shutdown(0);

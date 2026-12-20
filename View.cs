@@ -11,13 +11,28 @@ partial class Muffins
     readonly TextBlock title = new(), artist = new(), caption = new(), elapsed = new(), total = new(), offset = new();
     readonly Border card = new() { CornerRadius = new(21), Padding = new(20, 14, 20, 16) }, strip = new() { CornerRadius = new(9) };
     readonly Border cover = new(), mini = new();
-    readonly StackPanel body = new(), lines = new(), settings = new(), main = new(), adjust = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-    readonly ScrollViewer scroll = new() { Height = 163, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden };
+    readonly StackPanel body = new(), lines = new(), settings = new(), main = new();
+    readonly Grid lyricArea = new() { Height = 163 };
+    readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden };
+    readonly TextBlock lyricStatus = new()
+    {
+        TextAlignment = TextAlignment.Center,
+        TextTrimming = TextTrimming.CharacterEllipsis,
+        VerticalAlignment = VerticalAlignment.Bottom,
+        Margin = new(6, 0, 6, 19),
+        FontSize = 13,
+        Visibility = Visibility.Collapsed
+    };
     // Seeking.cs owns press, capture and release. MoveToPoint would consume track presses.
     readonly Slider slider = new() { Minimum = 0, Maximum = 1, IsMoveToPointEnabled = false, Height = 22 };
     readonly List<Button> transport = new();
     Button pin = null!, pop = null!, open = null!, refreshLyrics = null!;
-    readonly StackPanel syncAdjust = new() { Orientation = Orientation.Horizontal };
+    readonly StackPanel syncAdjust = new()
+    {
+        Orientation = Orientation.Horizontal,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        Visibility = Visibility.Collapsed
+    };
     bool dragging, config, dialog;
     static Window WindowFor(double w, double h) => new()
     {
@@ -33,7 +48,7 @@ partial class Muffins
         UseLayoutRounding = true
     };
     static void Add(Panel p, params UIElement[] items) { foreach (var item in items) p.Children.Add(item); }
-    Button Btn(string text, string hint, Action action, bool glyph = true, double w = 32)
+    Button Btn(string text, string hint, Action action, bool glyph = true, double w = 32, double radius = 8)
     {
         var b = new Button
         {
@@ -49,7 +64,7 @@ partial class Muffins
         };
         System.Windows.Automation.AutomationProperties.SetName(b, hint);
         var border = new FrameworkElementFactory(typeof(Border));
-        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(hint == "播放或暂停" ? 23 : 8));
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(radius));
         border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
         var content = new FrameworkElementFactory(typeof(ContentPresenter));
         content.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
@@ -66,7 +81,7 @@ partial class Muffins
         var p = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         foreach (var (key, glyph, hint) in new[] { ("previous", "\uE892", "上一首"), ("play", "\uE768", "播放或暂停"), ("next", "\uE893", "下一首") })
         {
-            var b = Btn(glyph, hint, () => player.Control(key), true, 68);
+            var b = Btn(glyph, hint, () => player.Control(key), true, 68, key == "play" ? 23 : 8);
             if (key == "play") { b.Foreground = accent; b.FontSize = 24; b.Width = b.Height = 46;
                 var disk = Brush("#33889CB6");
                 b.Background = disk;
@@ -153,16 +168,25 @@ partial class Muffins
         offset.Width = 94;
         Add(syncAdjust, Btn("−", "歌词延后 0.2 秒", () => Shift(-200), false), offset,
             Btn("+", "歌词提前 0.2 秒", () => Shift(200), false));
-        refreshLyrics = Btn("刷新歌词", "刷新歌词", () => LoadLyrics(true), false, 86);
+        refreshLyrics = Btn("\uE72C", "刷新歌词", () => LoadLyrics(true), w: 52, radius: 26);
+        refreshLyrics.Height = 52;
+        refreshLyrics.FontSize = 24;
         refreshLyrics.Foreground = accent;
-        Add(adjust, syncAdjust, refreshLyrics);
+        refreshLyrics.HorizontalAlignment = HorizontalAlignment.Center;
+        refreshLyrics.VerticalAlignment = VerticalAlignment.Center;
+        refreshLyrics.Visibility = Visibility.Collapsed;
+        var refreshSurface = Brush("#33889CB6");
+        refreshLyrics.Background = refreshSurface;
+        refreshLyrics.MouseLeave += (_, _) => refreshLyrics.Background = refreshSurface;
+        lyricStatus.Foreground = muted;
+        Add(lyricArea, scroll, refreshLyrics, lyricStatus);
         elapsed.Foreground = total.Foreground = muted;
         total.HorizontalAlignment = HorizontalAlignment.Right;
         var times = new Grid();
         Add(times, elapsed, total);
         StyleRange(slider);
         BindSeek();
-        Add(main, track, open, scroll, adjust, slider, times, Controls());
+        Add(main, track, open, lyricArea, syncAdjust, slider, times, Controls());
         panel.Closing += (_, e) => { if (!quitting) { e.Cancel = true; Fold(); } };
         panel.IsVisibleChanged += (_, _) =>
         {

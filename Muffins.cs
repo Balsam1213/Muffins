@@ -162,13 +162,13 @@ partial class Muffins : Application
         if (!built) return;
         bool idle = player.Track == null;
         foreach (UIElement child in main.Children)
-            if (child != main.Children[0] && child != adjust && child != open)
+            if (child != main.Children[0] && child != syncAdjust && child != open)
                 child.Visibility = idle ? Visibility.Collapsed : Visibility.Visible;
         title.Text = player.Track?.Title ?? "等待 Spotify";
         caption.ToolTip = player.Track is { } s ? s.Title + " · " + s.Artist : "点击打开 Muffins";
         artist.Text = player.Track?.Artist ?? "播放一首歌后自动连接";
         open.Visibility = idle ? Visibility.Visible : Visibility.Collapsed;
-        adjust.Visibility = idle ? Visibility.Collapsed : Visibility.Visible;
+        syncAdjust.Visibility = !idle && Synced ? Visibility.Visible : Visibility.Collapsed;
         if (!player.CanSeek && dragging) EndSeek(false);
         slider.IsEnabled = player.CanSeek;
         slider.Maximum = Math.Max(1, player.Duration);
@@ -215,9 +215,6 @@ partial class Muffins : Application
         lookup?.Dispose();
         var song = player.Track;
         lookup = song == null ? null : new();
-        bool refreshing = refresh && song != null;
-        refreshLyrics.IsEnabled = !refreshing;
-        refreshLyrics.Content = refreshing ? "刷新中…" : "刷新歌词";
         bool keepVisibleLyrics = song?.SameRecording(lyricSong) == true && lyrics.Lines.Length > 0;
         lyricSong = song;
         if (!keepVisibleLyrics)
@@ -237,15 +234,7 @@ partial class Muffins : Application
         {
             if (token.IsCancellationRequested) return;
             Trace.WriteLine(e);
-            lyrics = Lyrics.Parse("歌词读取失败，可点击「刷新歌词」重试");
-        }
-        finally
-        {
-            if (!token.IsCancellationRequested)
-            {
-                refreshLyrics.IsEnabled = true;
-                refreshLyrics.Content = "刷新歌词";
-            }
+            lyrics = Lyrics.Unavailable("歌词读取失败");
         }
         RenderLyrics();
     }
@@ -265,8 +254,17 @@ partial class Muffins : Application
         lines.Children.Clear();
         active = -2;
         if (!panel.IsVisible || config || compact) { Tick(); return; }
+        bool retry = lyrics.CanRetry && player.Track != null;
+        refreshLyrics.Visibility = lyricStatus.Visibility = retry ? Visibility.Visible : Visibility.Collapsed;
+        lyricStatus.Text = retry ? lyrics.Plain : "";
+        scroll.Visibility = retry ? Visibility.Collapsed : Visibility.Visible;
+        syncAdjust.Visibility = player.Track != null && Synced ? Visibility.Visible : Visibility.Collapsed;
         scroll.ScrollToTop();
-        syncAdjust.Visibility = Synced ? Visibility.Visible : Visibility.Collapsed;
+        if (retry)
+        {
+            Tick();
+            return;
+        }
         if (!Synced)
         {
             lines.Margin = new(0, 6, 0, 6);
