@@ -2,12 +2,20 @@ using System.Net.Http;
 
 static class Checks
 {
-    sealed class Response(string body) : HttpMessageHandler
+    sealed class Response(Func<HttpRequestMessage, string> content) : HttpMessageHandler
     {
+        public int Requests { get; private set; }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            Requests++;
+            string body = content(request);
             if (body == "offline") throw new HttpRequestException();
+            if (body == "limited")
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests)
+                {
+                    Headers = { RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(1)) }
+                });
             return Task.FromResult(new HttpResponseMessage(body == "" ? System.Net.HttpStatusCode.NotFound : System.Net.HttpStatusCode.OK)
             { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") });
         }
@@ -18,14 +26,14 @@ static class Checks
         var song = new Song("Test", "Artist", "Album", 120);
         async Task<Lyrics> Load(string response, bool online = true)
         {
-            using var client = new HttpClient(new Response(response));
+            using var client = new HttpClient(new Response(_ => response));
             return await Lyrics.Load(song, online, CancellationToken.None, dir.FullName, client);
         }
         try
         {
             const string meta = """{"trackName":"Test","artistName":"Artist","albumName":"Album","duration":120,""";
             if ((await Load("")).Plain != "暂无匹配歌词") throw new Exception("404");
-            try { await Load("offline"); throw new Exception("Connection"); } catch (HttpRequestException) { }
+            if (!(await Load("offline")).Plain.StartsWith("无法连接")) throw new Exception("Connection");
             if ((await Load(meta + """ "syncedLyrics":"[00:02]Line"}""")).Lines.Length != 1) throw new Exception("Sync");
             if ((await Load("offline", false)).Lines.Length != 1) throw new Exception("Cache");
             File.WriteAllText(Path.Combine(dir.FullName, song.Key + ".lrc"), "[00:03.5]Local");
@@ -34,6 +42,47 @@ static class Checks
             if ((await Load(meta + """ "plainLyrics":"Text"}""")).Plain != "Text") throw new Exception("Plain");
             song = song with { Seconds = 122 };
             if ((await Load(meta + """ "instrumental":true}""")).Plain != "纯音乐") throw new Exception("Instrumental");
+
+            var duet = new Song("Test！", "Artist, Guest", "Compilation", 120);
+            const string match = """{"trackName":"Test","artistName":"Artist","albumName":"Original","duration":120,"syncedLyrics":"[00:02]Online"}""";
+            const string wrong = """{"trackName":"Test - Live","artistName":"Artist","albumName":"Compilation","duration":120,"syncedLyrics":"[00:02]Wrong"}""";
+            var fixture = new Response(req => req.RequestUri!.AbsolutePath.EndsWith("get") ? "" : $"[{match},{wrong}]");
+            using var simulated = new HttpClient(fixture);
+            var fallback = await Lyrics.Load(duet, true, CancellationToken.None, dir.FullName, simulated);
+            if (fallback.Lines.Single().Text != "Online" || fixture.Requests != 2) throw new Exception("Version fallback");
+            int queries = fixture.Requests;
+            var offline = await Lyrics.Load(duet, false, CancellationToken.None, dir.FullName, simulated, refresh: true);
+            if (offline.Lines.Single().Text != "Online" || fixture.Requests != queries) throw new Exception("Offline requery");
+            var updated = new Response(req => req.RequestUri!.AbsolutePath.EndsWith("get") ? "" : $"[{match.Replace("Online", "Updated")}]");
+            using var updateClient = new HttpClient(updated);
+            if ((await Lyrics.Load(duet, true, CancellationToken.None, dir.FullName, updateClient, refresh: true))
+                .Lines.Single().Text != "Updated") throw new Exception("Refresh online cache");
+            File.WriteAllText(Path.Combine(dir.FullName, duet.LocalLyricsKey + ".lrc"), "[00:03]Import");
+            if ((await Lyrics.Load(duet with { Seconds = 0 }, true, CancellationToken.None, dir.FullName, simulated, refresh: true))
+                .Lines.Single().Text != "Import" || fixture.Requests != queries) throw new Exception("Local LRC before duration");
+
+            var ambiguous = new Response(req => req.RequestUri!.AbsolutePath.EndsWith("get") ? "" :
+                $"[{match},{match.Replace("Online", "Different recording")}]");
+            using var ambiguousClient = new HttpClient(ambiguous);
+            var undecided = await Lyrics.Load(duet with { Album = "Different compilation" }, true, CancellationToken.None, dir.FullName, ambiguousClient);
+            if (!undecided.Plain.StartsWith("找到多个")) throw new Exception("Ambiguous search");
+
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            try
+            {
+                await Lyrics.Load(song with { Album = "Cancelled" }, true, cancelled.Token, dir.FullName, simulated);
+                throw new Exception("Expected cancellation");
+            }
+            catch (OperationCanceledException) { }
+            var limited = new Response(_ => "limited");
+            using var throttle = new HttpClient(limited);
+            var unknown = duet with { Title = "Uncached" };
+            for (int attempt = 0; attempt < 2; attempt++)
+                if (!(await Lyrics.Load(unknown, true, CancellationToken.None, dir.FullName, throttle)).Plain.Contains("服务繁忙"))
+                    throw new Exception("Throttle status");
+            if (limited.Requests != 1 || File.Exists(Path.Combine(dir.FullName, unknown.Key + ".txt")))
+                throw new Exception("Throttle retry or cached failure");
         }
         finally { dir.Delete(true); }
     }
@@ -59,6 +108,17 @@ static class Checks
                 r.Height > 40 * scale) return 5;
         }
         result.Add("15 horizontal and 25 vertical layout tests passed");
+        foreach (var scale in new[] { 1, 1.25, 1.5, 1.75, 2 })
+        {
+            var area = new System.Drawing.Rectangle(-1920, 35, 1920, 1200);
+            var panel = Muffins.PanelAtBottomRight(area, new Size(356, 452), scale);
+            double gap = Math.Round(12 * scale);
+            if (panel.Right != area.Right - gap || panel.Bottom != area.Bottom - gap ||
+                panel.Width != Math.Round(356 * scale) || panel.Height != Math.Round(452 * scale)) return 6;
+        }
+        if (!Player.RestartedAtBeginning(33, 0, true) || Player.RestartedAtBeginning(33, 0, false)
+            || Player.RestartedAtBeginning(2, 0, true) || Player.RestartedAtBeginning(33, 15, true)) return 7;
+        result.Add("5 panel anchor scales and previous restart evidence passed");
         var left = new System.Drawing.Rectangle(-1920, 0, 1920, 1040);
         var primary = new System.Drawing.Rectangle(0, 0, 2560, 1528);
         var floating = Muffins.SnapToArea(new Rect(-1910, 6, 356, 452), left, 1);
@@ -72,13 +132,29 @@ static class Checks
         if (!lyric.Lines.Select(l => l.Ms).SequenceEqual(new[] { 1130, 2000, 80400 }) || Lyrics.Parse("plain").Lines.Length != 0) return 2;
         result.Add("LRC and plain text passed");
         CheckLyrics().GetAwaiter().GetResult();
-        result.Add("Sync, plain, instrumental, missing, offline, cache and override passed");
+        result.Add("Lyrics: sync, plain, instrumental, missing, offline, cache, import, fallback, ambiguity, cancellation and throttle passed");
         result.Add("Taskbar: " + Dock.Read());
         return Muffins.CheckWindows(result, verifyPosition);
     }
 }
 partial class Muffins
 {
+    static async Task CheckOnlineLyrics(List<string> result)
+    {
+        var folder = Directory.CreateTempSubdirectory("muffins-lrclib-");
+        try
+        {
+            var song = new Song("Never Gonna Give You Up", "Rick Astley", "Whenever You Need Somebody", 213);
+            var exact = await Lyrics.Load(song, true, CancellationToken.None, folder.FullName);
+            result.Add($"LRCLIB live exact: {exact.Lines.Length} synced lines");
+            if (exact.Lines.Length == 0) throw new Exception("LRCLIB exact lookup: " + exact.Plain);
+            var compilation = await Lyrics.Load(song with { Album = "Muffins verification compilation" },
+                true, CancellationToken.None, folder.FullName);
+            result.Add($"LRCLIB live with different album label: {compilation.Lines.Length} synced lines");
+            if (compilation.Lines.Length == 0) throw new Exception("LRCLIB compilation lookup did not provide sync");
+        }
+        finally { folder.Delete(true); }
+    }
     internal static int CheckWindows(List<string> result, bool verifyPosition)
     {
         var app = new Muffins { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -111,9 +187,25 @@ partial class Muffins
                 await app.player.Refresh();
                 if (Environment.GetCommandLineArgs().Contains("--check-glass"))
                     await app.CheckGlass(result);
+                if (Environment.GetCommandLineArgs().Contains("--verify-lyrics"))
+                    await CheckOnlineLyrics(result);
+                if (Environment.GetCommandLineArgs().Contains("--verify-previous"))
+                    await app.CheckPrevious(result);
+                if (!slot.IsEmpty && Dock.Available(out _)) app.PlaceStrip(slot);
                 app.ShowPanel(false);
                 await Task.Delay(1100);
                 app.Tick();
+                var docked = Dock.Bounds(app.panel);
+                var expected = PanelAtBottomRight(Forms.Screen.PrimaryScreen!.WorkingArea,
+                    new Size(app.panel.Width, app.panel.Height), Dock.PrimaryScale(app.panel));
+                if (docked != expected) throw new Exception($"Docked panel {docked}, expected {expected}");
+                var stripWasVisible = app.bar.IsVisible;
+                app.bar.Hide();
+                app.ShowPanel(true);
+                if (Dock.Bounds(app.panel) != docked) throw new Exception("Panel shifted when the strip was hidden");
+                app.ShowPanel(false);
+                if (stripWasVisible && !slot.IsEmpty) app.PlaceStrip(slot);
+                result.Add($"Right-bottom panel={docked}, same through settings and hidden strip; strip initially visible={stripWasVisible}");
                 if (app.player.Track is { } s)
                 {
                     if (app.lyrics.Lines.Length == 0 && Preferences.Load().Online)

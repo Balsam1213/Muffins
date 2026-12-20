@@ -7,6 +7,22 @@ partial class Muffins
     [DllImport("user32.dll")] static extern int ReleaseDC(nint window, nint dc);
     [DllImport("gdi32.dll")] static extern uint GetPixel(nint dc, int x, int y);
 
+    void CheckCornerPixels(List<string> result, string mode)
+    {
+        var bounds = Dock.Bounds(panel);
+        var dc = GetDC(0);
+        try
+        {
+            var pixels = new[] { (bounds.Left+1,bounds.Top+1), (bounds.Right-2,bounds.Top+1),
+                (bounds.Left+1,bounds.Bottom-2), (bounds.Right-2,bounds.Bottom-2) }
+                .Select(p => GetPixel(dc, (int)p.Item1, (int)p.Item2)).ToArray();
+            bool clear = pixels.All(p => p == 0x00FF00FF);
+            result.Add($"Backdrop outer corners ({mode}) clear={clear}, actual={string.Join(", ", pixels.Select(c => c.ToString("X8")))}");
+            if (!clear) throw new Exception("Window blur paints outside its rounded corners");
+        }
+        finally { ReleaseDC(0,dc); }
+    }
+
     async Task CheckGlass(List<string> result)
     {
         var back = new Window { WindowStyle = WindowStyle.None, ShowInTaskbar = false,
@@ -61,8 +77,103 @@ partial class Muffins
                     throw new Exception("Expected a translucent, blurred backdrop");
             }
             finally { ReleaseDC(0,screen); }
+            await Sample(Brushes.Fuchsia);
+            CheckCornerPixels(result, "expanded");
+            ResizePanel(true);
+            await Task.Delay(400);
+            CheckCornerPixels(result, "two lines");
+            ResizePanel(false);
+            await Task.Delay(400);
+            CheckCornerPixels(result, "expanded again");
         }
         finally { dialog = false; panel.Hide(); panel.Owner = null; back.Close(); }
+    }
+    async Task CheckPrevious(List<string> result)
+    {
+        await player.Refresh();
+        if (player.Track is not { } original || player.Playing || !player.Next || !player.CanSeek)
+        {
+            result.Add("Previous skipped: needs a paused, seekable Spotify track with a successor");
+            return;
+        }
+        double originalPosition = player.Position;
+        async Task<bool> WaitFor(Func<bool> predicate)
+        {
+            for (int i = 0; i < 28; i++)
+            {
+                await Task.Delay(75);
+                await player.Refresh();
+                if (predicate()) return true;
+            }
+            return false;
+        }
+        async Task PauseIfNeeded()
+        {
+            if (!player.Playing) return;
+            player.Control("play");
+            if (!await WaitFor(() => !player.Playing)) throw new Exception("Could not pause verification track");
+        }
+        try
+        {
+            player.Control("next");
+            if (!await WaitFor(() => player.Track != null && !original.SameRecording(player.Track)))
+                throw new Exception("No distinct successor");
+            await PauseIfNeeded();
+            if (player.Duration < 50 || !await player.Seek(30) || !await WaitFor(() => Math.Abs(player.Position - 30) < 2))
+                throw new Exception("Could not seed the middle-of-track previous test");
+            var firstPress = player.SkipPrevious();
+            await player.SkipPrevious(); // An overlapping press must not send a third skip.
+            bool retried = await firstPress;
+            if (!await WaitFor(() => original.SameRecording(player.Track)))
+                throw new Exception("One click from 30s did not return to the preceding track");
+            await PauseIfNeeded();
+            result.Add($"Spotify previous from 30s: returned only one track despite overlapping press; retry={retried}");
+
+            player.Control("next");
+            if (!await WaitFor(() => player.Track != null && !original.SameRecording(player.Track)))
+                throw new Exception("Could not seed the start-of-track previous test");
+            await PauseIfNeeded();
+            if (player.Position > 2 && (!await player.Seek(0) || !await WaitFor(() => player.Position < 2)))
+                throw new Exception("Could not establish track start");
+            retried = await player.SkipPrevious();
+            if (!await WaitFor(() => original.SameRecording(player.Track)))
+                throw new Exception("One click at track start did not return to preceding track");
+            result.Add($"Spotify previous at track start: one action returned to preceding track; retry={retried}");
+
+            player.Control("next");
+            if (!await WaitFor(() => player.Track != null && !original.SameRecording(player.Track)))
+                throw new Exception("Could not start playing previous check");
+            if (!player.Playing)
+            {
+                player.Control("play");
+                if (!await WaitFor(() => player.Playing)) throw new Exception("Could not resume verification track");
+            }
+            if (!await player.Seek(30) || !await WaitFor(() => player.Position >= 29 && player.Position < 34))
+                throw new Exception("Could not establish playing position");
+            retried = await player.SkipPrevious();
+            if (!await WaitFor(() => original.SameRecording(player.Track) && player.Playing))
+                throw new Exception("One click during playback did not return to the preceding track");
+            result.Add($"Spotify previous during playback returned to preceding track; retry={retried}");
+        }
+        finally
+        {
+            await PauseIfNeeded();
+            if (original.SameRecording(player.Track))
+            {
+                await player.Seek(originalPosition);
+                bool restored = await WaitFor(() => Math.Abs(player.Position-originalPosition) < 2 && !player.Playing);
+                result.Add($"Spotify original position and pause restored={restored}");
+            }
+            else
+            {
+                await player.SkipPrevious();
+                if (await WaitFor(() => original.SameRecording(player.Track)))
+                {
+                    await PauseIfNeeded();
+                    await player.Seek(originalPosition);
+                }
+            }
+        }
     }
     async Task CheckJump(List<string> result)
     {

@@ -63,54 +63,173 @@ record Lyrics(Line[] Lines, string Plain)
             .Select(g => new Line(g.Key, string.Join("\n", g.Select(l => l.Text)))).ToArray();
         return new(sorted, sorted.Length == 0 ? text.Trim() : string.Join("\n", sorted.Select(l => l.Text)));
     }
-    public static string Local(Song s) => Path.Combine(Preferences.Folder, s.Key + ".lrc");
-    record MatchData(string TrackName, string ArtistName, string AlbumName, double Duration,
+    public static string Local(Song s) => Path.Combine(Preferences.Folder, s.LocalLyricsKey + ".lrc");
+    record MatchData(string? TrackName, string? ArtistName, string? AlbumName, double Duration,
         string? SyncedLyrics, string? PlainLyrics, bool Instrumental);
-    static DateTime retry;
-    public static async Task<Lyrics> Load(Song s, bool online, CancellationToken token,
-        string? folder = null, HttpClient? client = null)
+    const string Service = "https://lrclib.net/api/";
+    static long retryAt;
+    static readonly Regex ArtistSeparator = new(@"\s*(?:[,;、，]|\b(?:feat\.?|ft\.?)\s+)\s*",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    static string Normalize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        var normalized = value.Normalize(System.Text.NormalizationForm.FormKC);
+        return string.Concat(normalized.Where(c => !char.IsWhiteSpace(c) && !char.IsPunctuation(c)))
+            .ToUpperInvariant();
+    }
+    static string[] Artists(string? value) => ArtistSeparator.Split(value ?? "").Select(Normalize)
+        .Where(a => a.Length > 0).Distinct().OrderBy(a => a, StringComparer.Ordinal).ToArray();
+    static int ArtistScore(string? candidate, string requested)
+    {
+        if (Normalize(candidate) == Normalize(requested)) return 3;
+        var expected = Artists(requested);
+        var actual = Artists(candidate);
+        if (expected.SequenceEqual(actual)) return 3;
+        if (Normalize(ArtistSeparator.Split(candidate ?? "")[0]) != Normalize(ArtistSeparator.Split(requested)[0]))
+            return 0;
+        return expected.Length == 1 || actual.Length == 1 ? 1 : 0;
+    }
+    static bool CloseDuration(MatchData item, Song song) =>
+        song.Seconds > 0 && item.Duration > 0 && Math.Abs(item.Duration - song.Seconds) <= 2;
+
+    static async Task<T?> Query<T>(HttpClient client, string path, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, Service + path);
+        request.Headers.UserAgent.ParseAdd("Muffins/1.0 (https://github.com/Balsam1213/Muffins)");
+        using var response = await client.SendAsync(request, token);
+        if (response.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.BadRequest)
+            return default;
+        if ((int)response.StatusCode is 429 or 503)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var next = response.Headers.RetryAfter?.Date
+                ?? now.Add(response.Headers.RetryAfter?.Delta ?? TimeSpan.FromMinutes(1));
+            if (next <= now) next = now.AddSeconds(1);
+            Interlocked.Exchange(ref retryAt, Math.Max(next.UtcTicks, Interlocked.Read(ref retryAt)));
+        }
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<T>(token);
+    }
+
+    static string? LyricsText(MatchData item, Song song)
+    {
+        if (item.Instrumental) return "纯音乐";
+        if (CloseDuration(item, song) && !string.IsNullOrWhiteSpace(item.SyncedLyrics) &&
+            Parse(item.SyncedLyrics).Lines.Length > 0)
+            return item.SyncedLyrics;
+        if (!string.IsNullOrWhiteSpace(item.PlainLyrics)) return item.PlainLyrics;
+        return string.IsNullOrWhiteSpace(item.SyncedLyrics) ? null : Parse(item.SyncedLyrics).Plain;
+    }
+
+    static async Task<(string? Text, string Status)> Search(Song song, HttpClient client, CancellationToken token)
+    {
+        string E(string value) => Uri.EscapeDataString(value);
+        string title = Normalize(song.Title), album = Normalize(song.Album);
+        if (song.Seconds > 0)
+        {
+            string exact = $"get?track_name={E(song.Title)}&artist_name={E(song.Artist)}&album_name={E(song.Album)}&duration={song.Seconds}";
+            var found = await Query<MatchData>(client, exact, token);
+            if (found != null && Normalize(found.TrackName) == title && ArtistScore(found.ArtistName, song.Artist) == 3 &&
+                CloseDuration(found, song) && (album.Length == 0 || Normalize(found.AlbumName) == album) &&
+                LyricsText(found, song) is { } exactText)
+                return (exactText, "");
+        }
+
+        List<(int Score, string Text, string Album)> Rank(MatchData[] results)
+        {
+            var matches = new List<(int, string, string)>();
+            foreach (var item in results)
+            {
+                if (item == null || Normalize(item.TrackName) != title) continue;
+                int artist = ArtistScore(item.ArtistName, song.Artist);
+                if (artist == 0 || (song.Seconds > 0 && item.Duration > 0 && Math.Abs(item.Duration - song.Seconds) > 5))
+                    continue;
+                string candidateAlbum = Normalize(item.AlbumName);
+                bool sameAlbum = album.Length > 0 && candidateAlbum == album;
+                if (!sameAlbum && candidateAlbum.Contains("KARAOKE", StringComparison.Ordinal)) continue;
+                if (LyricsText(item, song) is not { } text) continue;
+                // Prefer duration over album labels, so a compilation title does not hide a matching recording.
+                int score = artist + (CloseDuration(item, song) ? 8 : 0) + (sameAlbum ? 4 : 0);
+                matches.Add((score, text.Replace("\r\n","\n").Trim(), candidateAlbum));
+            }
+            return matches;
+        }
+        string byTitle = "search?track_name=" + E(song.Title);
+        string lead = ArtistSeparator.Split(song.Artist)[0].Trim();
+        var candidates = Rank(await Query<MatchData[]>(client, byTitle + "&artist_name=" + E(lead), token) ?? []);
+        // If provider-side credits hide the recording, widen the query but still verify artist and version locally.
+        if (candidates.Count == 0)
+            candidates = Rank(await Query<MatchData[]>(client, byTitle, token) ?? []);
+        if (candidates.Count == 0) return (null, "暂无匹配歌词");
+        int best = candidates.Max(c => c.Score);
+        var groups = candidates.Where(c => c.Score == best).GroupBy(c => c.Text)
+            .Select(g => (Text: g.Key, Albums: g.Select(c => c.Album).Where(a => a.Length > 0).Distinct().Count()))
+            .OrderByDescending(g => g.Albums).ToArray();
+        if (groups.Length == 1) return (groups[0].Text, "");
+        // A timing file repeated across distinct compilations is stronger evidence than an isolated entry.
+        if (best >= 11 && groups[0].Albums >= 3 && groups[0].Albums >= 2 * groups[1].Albums)
+            return (groups[0].Text, "");
+        var plain = groups.Select(g => Parse(g.Text).Plain).Distinct().ToArray();
+        if (plain.Length == 1) return (plain[0], "");
+        return (null, "找到多个歌词版本，可导入正确的 LRC");
+    }
+
+    public static async Task<Lyrics> Load(Song song, bool online, CancellationToken token,
+        string? folder = null, HttpClient? client = null, bool refresh = false)
     {
         folder ??= Preferences.Folder;
-        var cache = Path.Combine(folder, s.Key + ".txt");
-        foreach (var file in new[] { Path.Combine(folder, s.Key + ".lrc"), cache })
+        var local = Path.Combine(folder, song.LocalLyricsKey + ".lrc");
+        var legacy = Path.Combine(folder, song.Key + ".lrc");
+        var cache = Path.Combine(folder, song.Key + ".txt");
+        foreach (var file in new[] { local, legacy }.Distinct())
             if (File.Exists(file)) return Parse(await File.ReadAllTextAsync(file, token));
-        if (!online) return Parse("暂无本地歌词");
-        if (string.IsNullOrWhiteSpace(s.Artist) || string.IsNullOrWhiteSpace(s.Title)) return Parse("暂无歌词");
-        if (DateTime.UtcNow < retry) return Parse("歌词服务繁忙");
-        string query = "https://lrclib.net/api/get?track_name=" + Uri.EscapeDataString(s.Title)
-            + "&artist_name=" + Uri.EscapeDataString(s.Artist);
-        string search = query.Replace("/api/get?", "/api/search?");
-        if (s.Album.Length > 0) query += "&album_name=" + Uri.EscapeDataString(s.Album);
-        if (s.Seconds > 0) query += "&duration=" + s.Seconds;
-        async Task<T?> Get<T>(string url)
+
+        Lyrics? cached = File.Exists(cache) ? Parse(await File.ReadAllTextAsync(cache, token)) : null;
+        if (cached != null && (!refresh || !online)) return cached;
+        if (!online) return Parse("联网歌词已关闭");
+        if (string.IsNullOrWhiteSpace(song.Artist) || string.IsNullOrWhiteSpace(song.Title))
+            return Parse("曲目信息不足，无法查询歌词");
+        if (DateTime.UtcNow.Ticks < Interlocked.Read(ref retryAt))
+            return cached ?? Parse("歌词服务繁忙，稍后可重新查询");
+        try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.UserAgent.ParseAdd("Muffins/1.0");
-            using var response = await (client ?? Client).SendAsync(request, token);
-            if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return default;
-            if ((int)response.StatusCode is 429 or 503)
-                retry = DateTime.UtcNow + (response.Headers.RetryAfter?.Delta ?? TimeSpan.FromMinutes(1));
-            response.EnsureSuccessStatusCode();
-            return await response.Content.ReadFromJsonAsync<T>(token);
+            var (text, status) = await Search(song, client ?? Client, token);
+            token.ThrowIfCancellationRequested();
+            if (text == null) return cached ?? Parse(status);
+            // Replace a successful cache atomically. Cancellation and failed matches leave it intact.
+            string temp = cache + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                await File.WriteAllTextAsync(temp, text, token);
+                token.ThrowIfCancellationRequested();
+                File.Move(temp, cache, true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Trace.WriteLine(e); }
+            finally
+            {
+                try { File.Delete(temp); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Trace.WriteLine(e); }
+            }
+            return Parse(text);
         }
-        static bool Same(string a, string b) => string.Equals(a?.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
-        bool Matches(MatchData item) => Same(item.TrackName, s.Title) && Same(item.ArtistName, s.Artist)
-            && (s.Seconds == 0 || Math.Abs(item.Duration - s.Seconds) <= 2);
-        var data = await Get<MatchData>(query);
-        if (data == null || !Matches(data))
+        catch (HttpRequestException e) when ((int?)e.StatusCode is 429 or 503)
         {
-            var matches = (await Get<MatchData[]>(search) ?? []).Where(Matches).ToArray();
-            var album = matches.Where(m => Same(m.AlbumName, s.Album)).ToArray();
-            if (album.Length > 0) matches = album;
-            if (matches.Length != 1) return Parse("暂无匹配歌词");
-            data = matches[0];
+            return cached ?? Parse("歌词服务繁忙，稍后可重新查询");
         }
-        bool exact = s.Seconds > 0 && (s.Album.Length == 0 || Same(data.AlbumName, s.Album));
-        string? text = data.Instrumental ? "纯音乐" : exact && !string.IsNullOrWhiteSpace(data.SyncedLyrics)
-            ? data.SyncedLyrics : data.PlainLyrics;
-        if (string.IsNullOrWhiteSpace(text)) return Parse("暂无歌词");
-        token.ThrowIfCancellationRequested();
-        File.WriteAllText(cache, text);
-        return Parse(text);
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return cached ?? Parse("歌词查询超时，可重新查询");
+        }
+        catch (HttpRequestException e)
+        {
+            Trace.WriteLine(e);
+            return cached ?? Parse("无法连接歌词服务，可重新查询");
+        }
+        catch (JsonException e)
+        {
+            Trace.WriteLine(e);
+            return cached ?? Parse("歌词服务返回异常，可重新查询");
+        }
     }
 }

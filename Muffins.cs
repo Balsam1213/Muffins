@@ -12,6 +12,7 @@ partial class Muffins : Application
     readonly string log = Path.Combine(Preferences.Folder, "status.log");
     CancellationTokenSource? lookup;
     Lyrics lyrics = Lyrics.Parse("");
+    Song? lyricSong;
     int active = -2;
     long last;
     bool locating;
@@ -67,7 +68,11 @@ partial class Muffins : Application
         SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(() => { if (built) Theme(); });
         SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(() =>
         {
-            generation++; if (built) bar.Hide(); if (panel.IsVisible && prefs.Floating) Snap();
+            generation++;
+            if (built) bar.Hide();
+            if (!panel.IsVisible) return;
+            if (prefs.Floating) Snap();
+            else PlaceDockedPanel();
         });
         player.Changed += Reload;
         player.Artwork += () => { if (built) Theme(); };
@@ -178,9 +183,12 @@ partial class Muffins : Application
         Tick();
     }
     bool lastPlaying, lastSynced;
-    async void Reload()
+    void Reload()
     {
         if (!built && player.Track == null) return;
+        if (player.Track is { } track && track.SameRecording(lyricSong) &&
+            (track.Seconds == 0 || (lyricSong!.Seconds > 0 && Math.Abs(track.Seconds - lyricSong.Seconds) <= 2)))
+            return;
         Build();
         pending = null;
         seekId++;
@@ -198,16 +206,26 @@ partial class Muffins : Application
         }
         else if (prefs.Floating && !panel.IsVisible) ShowPanel(false);
         else if (!prefs.Floating) _ = Locate();
+        LoadLyrics();
+    }
+    async void LoadLyrics(bool refresh = false)
+    {
         lookup?.Cancel();
         lookup?.Dispose();
-        lookup = idle ? null : new();
-        lyrics = Lyrics.Parse(player.Track == null ? "" : "正在读取歌词…");
-        RenderLyrics();
-        if (player.Track is not { } song || lookup == null) return;
+        var song = player.Track;
+        lookup = song == null ? null : new();
+        bool keepVisibleLyrics = song?.SameRecording(lyricSong) == true && lyrics.Lines.Length > 0;
+        lyricSong = song;
+        if (!keepVisibleLyrics)
+        {
+            lyrics = Lyrics.Parse(song == null ? "" : "正在读取歌词…");
+            RenderLyrics();
+        }
+        if (song == null || lookup == null) return;
         var token = lookup.Token;
         try
         {
-            var result = await Lyrics.Load(song, prefs.Online, token);
+            var result = await Lyrics.Load(song, prefs.Online, token, refresh: refresh);
             if (token.IsCancellationRequested) return;
             lyrics = result;
         }
@@ -219,11 +237,12 @@ partial class Muffins : Application
         }
         RenderLyrics();
     }
-    int Offset => player.Track is { } s ? prefs.Offsets.GetValueOrDefault(s.Key) : 0;
+    int Offset => player.Track is { } s
+        ? prefs.Offsets.GetValueOrDefault(s.LocalLyricsKey, prefs.Offsets.GetValueOrDefault(s.Key)) : 0;
     void Shift(int delta)
     {
         if (player.Track is not { } s) return;
-        prefs.Offsets[s.Key] = Offset + delta;
+        prefs.Offsets[s.LocalLyricsKey] = Offset + delta;
         prefs.Save();
         active = -2;
         Tick();

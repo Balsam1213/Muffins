@@ -7,6 +7,9 @@ record Song(string Title, string Artist, string Album, int Seconds)
 {
     public string Key => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
         System.Text.Encoding.UTF8.GetBytes($"{Title}\n{Artist}\n{Album}\n{Seconds}")));
+    public string LocalLyricsKey => Seconds == 0 ? Key : (this with { Seconds = 0 }).Key;
+    public bool SameRecording(Song? other) => other != null &&
+        Title == other.Title && Artist == other.Artist && Album == other.Album;
 }
 
 class Player
@@ -37,12 +40,16 @@ class Player
     volatile bool rescan = true;
     bool busy;
     int version;
+    int mediaRevision, playbackCommand;
+    bool previousInFlight;
+    long lastPrevious = -1000;
     long lastScan;
     void Info(Session s, PlaybackInfoChangedEventArgs e) => dirty = true;
     void Time(Session s, TimelinePropertiesChangedEventArgs e) => dirty = true;
     public event Action? Wake;
     void Metadata(Session s, MediaPropertiesChangedEventArgs e)
     {
+        Interlocked.Increment(ref mediaRevision);
         media = true;
         Wake?.Invoke();
     }
@@ -170,6 +177,7 @@ class Player
     public async Task<bool> Seek(double seconds)
     {
         if (session is not { } current || !CanSeek) return false;
+        playbackCommand++;
         var t = timeline!;
         try
         {
@@ -179,15 +187,65 @@ class Player
         catch (Exception e) { Trace.WriteLine(e); return false; }
         finally { dirty = true; }
     }
+    internal static bool RestartedAtBeginning(double before, double after, bool fresh) =>
+        fresh && after >= 0 && after <= 1.4 && before - after >= 2.5;
+
+    internal async Task<bool> SkipPrevious()
+    {
+        long nowMs = Environment.TickCount64;
+        if (previousInFlight || nowMs - lastPrevious < 200 || !Previous || session is not { } current)
+            return false;
+        lastPrevious = nowMs;
+        previousInFlight = true;
+        int command = ++playbackCommand;
+        int metadata = Volatile.Read(ref mediaRevision);
+        var song = Track;
+        try
+        {
+            var before = current.GetTimelineProperties();
+            double from = Position;
+            if (!await current.TrySkipPreviousAsync() || song == null || from < 2.5 ||
+                before.EndTime <= before.StartTime) return false;
+
+            bool StillOnRequest() => session == current && playbackCommand == command &&
+                Volatile.Read(ref mediaRevision) == metadata && song.SameRecording(Track);
+            var watch = Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < 850)
+            {
+                await Task.Delay(65);
+                if (!StillOnRequest()) return false;
+                var now = current.GetTimelineProperties();
+                if (!RestartedAtBeginning(from, (now.Position - now.StartTime).TotalSeconds,
+                    now.LastUpdatedTime > before.LastUpdatedTime)) continue;
+
+                // Give a real track change time to publish metadata before allowing the second request.
+                await Task.Delay(130);
+                if (!StillOnRequest()) return false;
+                var properties = await current.TryGetMediaPropertiesAsync();
+                if (watch.ElapsedMilliseconds < 1000 && StillOnRequest() && properties != null && song.Title == properties.Title &&
+                    song.Artist == properties.Artist && song.Album == properties.AlbumTitle &&
+                    current.GetPlaybackInfo().Controls.IsPreviousEnabled)
+                {
+                    await current.TrySkipPreviousAsync();
+                    return true;
+                }
+                return false;
+            }
+        }
+        catch (Exception e) { Trace.WriteLine(e); }
+        finally { dirty = true; previousInFlight = false; }
+        return false;
+    }
     public async void Control(string action)
     {
         var s = session;
         if (s == null) return;
+        if (action == "previous") { await SkipPrevious(); return; }
+        playbackCommand++;
         try
         {
             switch (action)
             {
-                case "previous" when Previous: await s.TrySkipPreviousAsync(); break;
                 case "next" when Next: await s.TrySkipNextAsync(); break;
                 case "play" when Toggle:
                     if (controls!.IsPlayPauseToggleEnabled) await s.TryTogglePlayPauseAsync();

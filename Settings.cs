@@ -25,7 +25,7 @@ partial class Muffins
         }
         Option("减少动态效果", prefs.ReduceMotion, v => { prefs.ReduceMotion = v; active = -2; Tick(); });
         Option("从封面取色", prefs.Tint, v => { prefs.Tint = v; Theme(); });
-        Option("联网查询歌词 · LRCLIB", prefs.Online, v => { prefs.Online = v; Reload(); });
+        Option("联网查询歌词 · LRCLIB", prefs.Online, v => { prefs.Online = v; LoadLyrics(); });
         Option("登录 Windows 时启动", Registry.CurrentUser.OpenSubKey(RunKey)?.GetValue("Muffins") != null, v =>
         {
             using var key = Registry.CurrentUser.CreateSubKey(RunKey);
@@ -50,7 +50,7 @@ partial class Muffins
         Range("歌词字号", 12, 28, prefs.Font, v => { prefs.Font = v; RenderLyrics(); });
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new(0, 13, 0, 0) };
         Add(actions, Btn("导入本曲 LRC", "导入歌词", Import, false, 112),
-            Btn("重新读取", "重新读取歌词", () => { Reload(); ShowPanel(false); }, false, 90),
+            Btn("重新查询", "重新查询在线歌词", () => { LoadLyrics(true); ShowPanel(false); }, false, 90),
             Btn("返回", "返回播放", () => ShowPanel(false), false, 76));
         Add(settings, actions, new TextBlock { Text = "联网时会向 LRCLIB 发送歌名、歌手、专辑和可用时长。", Foreground = muted, TextWrapping = TextWrapping.Wrap, Margin = new(0, 10, 0, 0) });
     }
@@ -65,7 +65,7 @@ partial class Muffins
             var data = File.ReadAllText(picker.FileName);
             if (string.IsNullOrWhiteSpace(data)) throw new InvalidDataException("歌词文件为空");
             File.WriteAllText(Lyrics.Local(song), data);
-            Reload();
+            LoadLyrics();
             ShowPanel(false);
         }
         catch (Exception e) { MessageBox.Show(panel, e.Message, "Muffins"); }
@@ -74,6 +74,7 @@ partial class Muffins
     void UpdateMode()
     {
         panel.Topmost = !prefs.Floating || prefs.Pinned;
+        SyncBackdrop();
         pin.Visibility = prefs.Floating ? Visibility.Visible : Visibility.Collapsed;
         pin.Foreground = prefs.Pinned ? accent : muted;
         pop.Content = prefs.Floating ? "回任务栏" : "弹出浮窗";
@@ -107,6 +108,22 @@ partial class Muffins
         r.Y = Math.Clamp(r.Y, a.Top, Math.Max(a.Top, a.Bottom - r.Height));
         return r;
     }
+    internal static Rect PanelAtBottomRight(System.Drawing.Rectangle area, Size size, double scale)
+    {
+        double gap = Math.Round(12 * scale);
+        var w = Math.Min(Math.Round(size.Width * scale), area.Width);
+        var h = Math.Min(Math.Round(size.Height * scale), area.Height);
+        return new Rect(Math.Max(area.Left, area.Right - w - gap),
+            Math.Max(area.Top, area.Bottom - h - gap), w, h);
+    }
+    void PlaceDockedPanel()
+    {
+        var area = Forms.Screen.PrimaryScreen!.WorkingArea;
+        var target = PanelAtBottomRight(area, new Size(panel.Width, panel.Height), Dock.PrimaryScale(panel));
+        if (Dock.Bounds(panel) != target) Dock.Move(panel, target);
+        UpdatePanelRegion();
+        SyncBackdrop();
+    }
     void ShowPanel(bool options, bool peek = false)
     {
         Build();
@@ -117,20 +134,19 @@ partial class Muffins
         if (config && settings.Children.Count == 0) BuildSettings();
         settings.Visibility = options ? Visibility.Visible : Visibility.Collapsed;
         main.Visibility = options ? Visibility.Collapsed : Visibility.Visible;
-        bool restore = !panel.IsVisible || !prefs.Floating;
-        if (!panel.IsVisible) panel.Show();
-        if (!options && lines.Children.Count == 0) RenderLyrics();
-        if (restore)
+        bool restoreFloating = !panel.IsVisible && prefs.Floating;
+        if (!prefs.Floating) PlaceDockedPanel();
+        else if (restoreFloating)
         {
-            var a = Forms.Screen.PrimaryScreen!.WorkingArea;
-            var r = Dock.Bounds(panel);
-            var right = bar.IsVisible ? Dock.Bounds(bar).Right : a.Right - 16;
-            r.X = Math.Max(a.Left, right - r.Width);
-            r.Y = Math.Max(a.Top, a.Bottom - r.Height - 12);
-            if (prefs.Floating && prefs.X is int x && prefs.Y is int y) { r.X = x; r.Y = y; }
-            Dock.Move(panel, r);
-            if (prefs.Floating) Snap();
+            var area = Forms.Screen.PrimaryScreen!.WorkingArea;
+            var target = PanelAtBottomRight(area, new Size(panel.Width, panel.Height), Dock.PrimaryScale(panel));
+            if (prefs.X is int x && prefs.Y is int y) { target.X = x; target.Y = y; }
+            Dock.Move(panel, target);
+            Snap();
         }
+        if (!panel.IsVisible) panel.Show();
+        if (!prefs.Floating) PlaceDockedPanel();
+        if (!options && lines.Children.Count == 0) RenderLyrics();
         if (!peek) { panel.Activate(); panel.Focus(); }
         if (Motion)
         {

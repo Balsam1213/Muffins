@@ -32,6 +32,7 @@ static class Dock
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(nint hwnd);
     [DllImport("user32.dll")] static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int w, int h, uint flags);
+    [DllImport("user32.dll")] static extern bool ShowWindow(nint hwnd, int command);
     [DllImport("user32.dll")] static extern int GetWindowLongW(nint hwnd, int index);
     [DllImport("user32.dll")] static extern int SetWindowLongW(nint hwnd, int index, int style);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
@@ -39,6 +40,12 @@ static class Dock
     public static readonly uint ShellChange = RegisterWindowMessage("SHELLHOOK");
     [DllImport("user32.dll")] static extern bool RegisterShellHookWindow(nint window);
     public static nint Handle(Window w) => new WindowInteropHelper(w).EnsureHandle();
+    public static double Scale(Window w) => Math.Max(96u, GetDpiForWindow(Handle(w))) / 96d;
+    public static double PrimaryScale(Window fallback)
+    {
+        uint dpi = GetDpiForWindow(FindWindow("Shell_TrayWnd", null));
+        return dpi > 0 ? dpi / 96d : Scale(fallback);
+    }
     public static void Passive(Window w)
     {
         var h = Handle(w);
@@ -47,6 +54,11 @@ static class Dock
     }
     public static void Move(Window w, Rect r) =>
         SetWindowPos(Handle(w), w.Topmost ? -1 : 0, (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height, 0x10);
+    public static void PlaceBackdrop(nint backdrop, Window panel, Rect r)
+    {
+        SetWindowPos(backdrop, Handle(panel), (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height, 0x10 | 0x40);
+    }
+    public static void HideBackdrop(nint backdrop) => ShowWindow(backdrop, 0);
     public static Rect Bounds(Window w)
     {
         GetWindowRect(Handle(w), out var b);

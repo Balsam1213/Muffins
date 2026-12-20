@@ -7,6 +7,12 @@ partial class Muffins
 {
     [DllImport("user32.dll")]
     static extern bool SetWindowCompositionAttribute(nint window, ref AttributeData data);
+    [DllImport("user32.dll")]
+    static extern int SetWindowRgn(nint window, nint region, bool redraw);
+    [DllImport("gdi32.dll")]
+    static extern nint CreateRoundRectRgn(int left, int top, int right, int bottom, int widthEllipse, int heightEllipse);
+    [DllImport("gdi32.dll")]
+    static extern bool DeleteObject(nint obj);
     [StructLayout(LayoutKind.Sequential)]
     struct AttributeData { public int Attribute; public nint Data; public nuint Size; }
     [StructLayout(LayoutKind.Sequential)]
@@ -34,6 +40,60 @@ partial class Muffins
     readonly DispatcherTimer hover = new() { Interval = TimeSpan.FromMilliseconds(300) };
     readonly DispatcherTimer leave = new() { Interval = TimeSpan.FromMilliseconds(450) };
     readonly TranslateTransform pan = new(), barPan = new();
+    (int Width, int Height, int Diameter) panelRegion;
+    HwndSource? backdrop;
+    bool useBackdrop;
+
+    void SyncBackdrop()
+    {
+        if (!useBackdrop || !panel.IsVisible)
+        {
+            if (backdrop != null) Dock.HideBackdrop(backdrop.Handle);
+            acrylic = false;
+            return;
+        }
+        if (backdrop == null)
+        {
+            var source = new HwndSourceParameters("Muffins backdrop", 1, 1)
+            {
+                WindowStyle = unchecked((int)0x80000000), // WS_POPUP
+                ExtendedWindowStyle = 0x080000A0, // No activation, tool window, mouse-transparent
+                UsesPerPixelOpacity = true
+            };
+            backdrop = new HwndSource(source);
+            backdrop.RootVisual = new Border { Background = Brush("#01000000") };
+            if (!SetBlur(backdrop.Handle, true))
+            {
+                backdrop.Dispose();
+                backdrop = null;
+                useBackdrop = false;
+                return;
+            }
+        }
+        var r = Dock.Bounds(panel);
+        // The compositor paints a rectangle even outside SetWindowRgn. Keep
+        // its four corners inside the card's rounded arc.
+        double inset = Math.Ceiling(card.CornerRadius.TopLeft * Dock.Scale(panel) * .30) + 1;
+        r.Inflate(-inset, -inset);
+        if (r.IsEmpty) { Dock.HideBackdrop(backdrop.Handle); acrylic = false; return; }
+        Dock.PlaceBackdrop(backdrop.Handle, panel, r);
+        acrylic = true;
+    }
+
+    void UpdatePanelRegion()
+    {
+        var hwnd = new WindowInteropHelper(panel).Handle;
+        if (hwnd == 0) return;
+        var bounds = Dock.Bounds(panel);
+        int diameter = (int)Math.Round(2 * card.CornerRadius.TopLeft * Dock.Scale(panel));
+        var size = (Width: (int)bounds.Width, Height: (int)bounds.Height, Diameter: diameter);
+        if (size == panelRegion || size.Width <= 0 || size.Height <= 0) return;
+        var region = CreateRoundRectRgn(0, 0, size.Width, size.Height, diameter, diameter);
+        if (region == 0) return;
+        // Windows takes ownership only on success. Clipping the card alone leaves the native blur visible.
+        if (SetWindowRgn(hwnd, region, panel.IsVisible) != 0) panelRegion = size;
+        else DeleteObject(region);
+    }
 
     void Glass()
     {
@@ -41,7 +101,8 @@ partial class Muffins
         bool translucent = !contrast && Registry.GetValue(
             @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 1) is 1;
         var hwnd = new WindowInteropHelper(panel).Handle;
-        if (hwnd != 0) acrylic = SetBlur(hwnd, translucent);
+        useBackdrop = translucent && prefs.Opacity < 1;
+        if (hwnd != 0) SyncBackdrop();
         if (contrast)
         {
             ink.Color = muted.Color = SystemColors.WindowTextColor;
@@ -63,7 +124,23 @@ partial class Muffins
 
     void SetupGlass()
     {
-        panel.SourceInitialized += (_, _) => Theme();
+        panel.SourceInitialized += (_, _) => { UpdatePanelRegion(); Theme(); };
+        panel.SizeChanged += (_, _) => { UpdatePanelRegion(); SyncBackdrop(); };
+        panel.LocationChanged += (_, _) => SyncBackdrop();
+        panel.IsVisibleChanged += (_, _) => SyncBackdrop();
+        panel.Activated += (_, _) => SyncBackdrop();
+        panel.Closed += (_, _) =>
+        {
+            useBackdrop = false;
+            backdrop?.Dispose();
+            backdrop = null;
+        };
+        panel.DpiChanged += (_, _) => panel.Dispatcher.BeginInvoke(() =>
+        {
+            if (panel.IsVisible && !prefs.Floating && !dialog) PlaceDockedPanel();
+            UpdatePanelRegion();
+            SyncBackdrop();
+        });
         current.Foreground = ink;
         upcoming.Foreground = muted;
         upcoming.Margin = new(0, 4, 0, 0);
@@ -124,6 +201,8 @@ partial class Muffins
         r.Y = bottom ? area.Bottom - height : Math.Clamp(r.Y, area.Top, Math.Max(area.Top,area.Bottom-height));
         r.Height = height;
         Dock.Move(panel, r);
+        UpdatePanelRegion();
+        SyncBackdrop();
         if (Motion) card.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.55, 1, TimeSpan.FromMilliseconds(180)));
     }
     void CollapseLyrics()
