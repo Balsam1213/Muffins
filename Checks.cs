@@ -75,6 +75,26 @@ static class Checks
                 throw new Exception("Expected cancellation");
             }
             catch (OperationCanceledException) { }
+
+            var aliasSong = new Song("絕", "傅又宣-傅珮嘉", "傅珮嘉", 222);
+            const string studio = """{"trackName":"絕","artistName":"Maggie Fu","albumName":"傅珮嘉","duration":222,"syncedLyrics":"[00:01.2]Studio"}""";
+            const string live = """{"trackName":"絕","artistName":"傅珮嘉","albumName":"Concert YY","duration":222,"syncedLyrics":"[00:02.4]Live"}""";
+            const string wrongArtist = """{"trackName":"絕","artistName":"張敬軒","albumName":"傅珮嘉","duration":222,"syncedLyrics":"[00:03]Other artist"}""";
+            var aliasResponse = new Response(req => req.RequestUri!.AbsolutePath.EndsWith("get") ? "" :
+                req.RequestUri.Query.Contains("artist_name=") ? $"[{live}]" : $"[{studio},{live},{wrongArtist}]");
+            using var aliasClient = new HttpClient(aliasResponse);
+            var resolvedAlias = await Lyrics.Load(aliasSong, true, CancellationToken.None, dir.FullName, aliasClient);
+            if (resolvedAlias.Lines.Length != 1 || resolvedAlias.Lines[0].Text != "Studio")
+                throw new Exception("Artist aliases across Spotify and LRCLIB did not resolve the matching album");
+            var translatedCredit = new Song("我要快樂", "張惠妹", "我要快樂 (Deluxe Version)", 251);
+            const string collection = """{"trackName":"我要快樂","artistName":"A-Mei (張惠妹)","albumName":"國語情歌","duration":251,"syncedLyrics":"[00:01]Collection"}""";
+            const string deluxe = """{"trackName":"我要快樂","artistName":"A-Mei Chang","albumName":"我要快樂 (Deluxe Version)","duration":251,"syncedLyrics":"[00:02]Deluxe"}""";
+            using var languageClient = new HttpClient(new Response(req => req.RequestUri!.AbsolutePath.EndsWith("get") ? "" :
+                req.RequestUri.Query.Contains("artist_name=") ? $"[{collection}]" : $"[{deluxe},{collection}]"));
+            var resolvedTranslation = await Lyrics.Load(translatedCredit, true, CancellationToken.None, dir.FullName, languageClient);
+            if (resolvedTranslation.Lines.Length != 1 || resolvedTranslation.Lines[0].Text != "Deluxe")
+                throw new Exception("Translated artist credit did not resolve the matching album");
+
             var limited = new Response(_ => "limited");
             using var throttle = new HttpClient(limited);
             var unknown = duet with { Title = "Uncached" };
@@ -131,8 +151,14 @@ static class Checks
         var lyric = Lyrics.Parse("[offset:100]\n[00:01.23][01:20.5]A\n[00:02.100]B");
         if (!lyric.Lines.Select(l => l.Ms).SequenceEqual(new[] { 1130, 2000, 80400 }) || Lyrics.Parse("plain").Lines.Length != 0) return 2;
         result.Add("LRC and plain text passed");
-        CheckLyrics().GetAwaiter().GetResult();
-        result.Add("Lyrics: sync, plain, instrumental, missing, offline, cache, import, fallback, ambiguity, cancellation and throttle passed");
+        try { CheckLyrics().GetAwaiter().GetResult(); }
+        catch (Exception e)
+        {
+            result.Add(e.ToString());
+            File.WriteAllLines(Path.Combine(Path.GetTempPath(), "Muffins-check.txt"), result);
+            return 8;
+        }
+        result.Add("Lyrics: sync, plain, instrumental, missing, offline, cache, import, artist aliases, ambiguity, cancellation and throttle passed");
         result.Add("Taskbar: " + Dock.Read());
         return Muffins.CheckWindows(result, verifyPosition);
     }
@@ -152,6 +178,15 @@ partial class Muffins
                 true, CancellationToken.None, folder.FullName);
             result.Add($"LRCLIB live with different album label: {compilation.Lines.Length} synced lines");
             if (compilation.Lines.Length == 0) throw new Exception("LRCLIB compilation lookup did not provide sync");
+            foreach (var alias in new[] {
+                new Song("絕", "傅又宣-傅珮嘉", "傅珮嘉", 222),
+                new Song("我要快樂", "張惠妹", "我要快樂 (Deluxe Version)", 251)
+            })
+            {
+                var lyrics = await Lyrics.Load(alias, true, CancellationToken.None, folder.FullName);
+                result.Add($"LRCLIB live alias {alias.Title}: {lyrics.Lines.Length} synced lines");
+                if (lyrics.Lines.Length == 0) throw new Exception($"LRCLIB alias lookup failed for {alias.Title}");
+            }
         }
         finally { folder.Delete(true); }
     }
@@ -165,6 +200,8 @@ partial class Muffins
                 app.profiling = true;
                 app.prefs.Floating = false;
                 app.Build();
+                if (app.adjust.Visibility != Visibility.Collapsed)
+                    throw new Exception("Lyrics controls should be hidden without a track");
                 if (app.slider.IsMoveToPointEnabled) throw new Exception("Native slider consumes track clicks");
                 await app.Locate();
                 if (app.bar.IsVisible || app.transport.Count != 3) throw new Exception("Idle or dock controls");
@@ -185,6 +222,21 @@ partial class Muffins
                 app.player.State += app.Update;
                 app.prefs.Online = false;
                 await app.player.Refresh();
+                if (Environment.GetCommandLineArgs().Contains("--verify-current-lyrics"))
+                {
+                    var song = app.player.Track ?? throw new Exception("No Spotify track");
+                    var folder = Directory.CreateTempSubdirectory("muffins-current-lyrics-");
+                    try
+                    {
+                        result.Add($"Current metadata: {song.Title} | {song.Artist} | {song.Album} | {song.Seconds}s");
+                        var current = await Lyrics.Load(song, true, CancellationToken.None, folder.FullName);
+                        result.Add($"Current live lyrics: {current.Lines.Length} timed lines");
+                        if (current.Lines.Length == 0 &&
+                            !File.Exists(Path.Combine(folder.FullName, song.Key + ".txt")))
+                            throw new Exception(current.Plain);
+                    }
+                    finally { folder.Delete(true); }
+                }
                 if (Environment.GetCommandLineArgs().Contains("--check-glass"))
                     await app.CheckGlass(result);
                 if (Environment.GetCommandLineArgs().Contains("--verify-lyrics"))
@@ -225,6 +277,16 @@ partial class Muffins
                 result.Add($"Session={app.player.Track != null} art={app.player.Cover != null} seek={app.player.CanSeek} length={app.player.Duration} cached synced lines={app.lyrics.Lines.Length}");
                 if (app.player.Track != null && app.player.Duration > 6)
                 {
+                    app.lyrics = Lyrics.Parse("暂无匹配歌词");
+                    app.RenderLyrics();
+                    app.panel.UpdateLayout();
+                    if (!app.refreshLyrics.IsVisible || !app.refreshLyrics.IsEnabled || app.syncAdjust.IsVisible)
+                        throw new Exception("Refresh not accessible on the player without synced lyrics");
+                    var previousLookup = app.lookup;
+                    app.refreshLyrics.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if (app.lookup == previousLookup) throw new Exception("Refresh did not start a new lookup");
+                    app.lookup?.Cancel();
+                    result.Add("Main panel lyrics refresh visible and clickable without synced lyrics");
                     if (app.player.CanSeek && Environment.GetCommandLineArgs().Contains("--verify-jump"))
                         await app.CheckJump(result);
                     else if (verifyPosition && app.player.CanSeek)

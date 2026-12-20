@@ -78,15 +78,28 @@ record Lyrics(Line[] Lines, string Plain)
         return string.Concat(normalized.Where(c => !char.IsWhiteSpace(c) && !char.IsPunctuation(c)))
             .ToUpperInvariant();
     }
-    static string[] Artists(string? value) => ArtistSeparator.Split(value ?? "").Select(Normalize)
+    // Verified artist credits used by Spotify and LRCLIB. Keep unknown credits strict.
+    static string? VerifiedArtistAlias(string normalized) => normalized switch
+    {
+        "傅珮嘉" or "傅又宣" or "傅佩嘉" or "MAGGIEFU" or "傅又宣傅珮嘉" or "傅珮嘉傅又宣" => "傅珮嘉",
+        "張惠妹" or "张惠妹" or "AMEI" or "AMEICHANG" or "AMEI張惠妹" or "AMEI张惠妹" => "張惠妹",
+        _ => null
+    };
+    static string ArtistKey(string? value)
+    {
+        string name = Normalize(value);
+        return VerifiedArtistAlias(name) ?? name;
+    }
+
+    static string[] Artists(string? value) => ArtistSeparator.Split(value ?? "").Select(ArtistKey)
         .Where(a => a.Length > 0).Distinct().OrderBy(a => a, StringComparer.Ordinal).ToArray();
     static int ArtistScore(string? candidate, string requested)
     {
-        if (Normalize(candidate) == Normalize(requested)) return 3;
+        if (ArtistKey(candidate) == ArtistKey(requested)) return 3;
         var expected = Artists(requested);
         var actual = Artists(candidate);
         if (expected.SequenceEqual(actual)) return 3;
-        if (Normalize(ArtistSeparator.Split(candidate ?? "")[0]) != Normalize(ArtistSeparator.Split(requested)[0]))
+        if (ArtistKey(ArtistSeparator.Split(candidate ?? "")[0]) != ArtistKey(ArtistSeparator.Split(requested)[0]))
             return 0;
         return expected.Length == 1 || actual.Length == 1 ? 1 : 0;
     }
@@ -157,10 +170,15 @@ record Lyrics(Line[] Lines, string Plain)
         }
         string byTitle = "search?track_name=" + E(song.Title);
         string lead = ArtistSeparator.Split(song.Artist)[0].Trim();
-        var candidates = Rank(await Query<MatchData[]>(client, byTitle + "&artist_name=" + E(lead), token) ?? []);
-        // If provider-side credits hide the recording, widen the query but still verify artist and version locally.
-        if (candidates.Count == 0)
-            candidates = Rank(await Query<MatchData[]>(client, byTitle, token) ?? []);
+        string? canonical = VerifiedArtistAlias(Normalize(lead));
+        var candidates = Rank(await Query<MatchData[]>(client, byTitle + "&artist_name=" + E(canonical ?? lead), token) ?? []);
+        // Artist-filtered search can return a different album while hiding the same recording under an alias.
+        if (candidates.Count == 0 || (canonical != null && album.Length > 0 && candidates.All(c => c.Album != album)))
+        {
+            var wider = Rank(await Query<MatchData[]>(client, byTitle, token) ?? []);
+            if (candidates.Count == 0) candidates = wider;
+            else candidates.AddRange(wider.Where(c => c.Album == album));
+        }
         if (candidates.Count == 0) return (null, "暂无匹配歌词");
         int best = candidates.Max(c => c.Score);
         var groups = candidates.Where(c => c.Score == best).GroupBy(c => c.Text)

@@ -16,7 +16,8 @@ partial class Muffins
     // Seeking.cs owns press, capture and release. MoveToPoint would consume track presses.
     readonly Slider slider = new() { Minimum = 0, Maximum = 1, IsMoveToPointEnabled = false, Height = 22 };
     readonly List<Button> transport = new();
-    Button pin = null!, pop = null!, open = null!;
+    Button pin = null!, pop = null!, open = null!, refreshLyrics = null!;
+    readonly StackPanel syncAdjust = new() { Orientation = Orientation.Horizontal };
     bool dragging, config, dialog;
     static Window WindowFor(double w, double h) => new()
     {
@@ -150,7 +151,11 @@ partial class Muffins
         offset.Foreground = muted;
         offset.TextAlignment = TextAlignment.Center;
         offset.Width = 94;
-        Add(adjust, Btn("−", "歌词延后 0.2 秒", () => Shift(-200), false), offset, Btn("+", "歌词提前 0.2 秒", () => Shift(200), false));
+        Add(syncAdjust, Btn("−", "歌词延后 0.2 秒", () => Shift(-200), false), offset,
+            Btn("+", "歌词提前 0.2 秒", () => Shift(200), false));
+        refreshLyrics = Btn("刷新歌词", "刷新歌词", () => LoadLyrics(true), false, 86);
+        refreshLyrics.Foreground = accent;
+        Add(adjust, syncAdjust, refreshLyrics);
         elapsed.Foreground = total.Foreground = muted;
         total.HorizontalAlignment = HorizontalAlignment.Right;
         var times = new Grid();
