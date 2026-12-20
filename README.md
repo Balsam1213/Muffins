@@ -4,7 +4,11 @@ Muffins 是面向 Windows 11 24H2+ x64 的轻量 Spotify 任务栏播放器。�
 
 ## 使用
 
+[下载 Muffins v0.1.0](https://github.com/Balsam1213/Muffins/releases/tag/v0.1.0)
+
 Windows x64 安装版使用 `Muffins-*-win-x64-Setup.exe`，默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Muffins`，无需管理员权限。安装后从开始菜单启动。卸载保留本地设置、歌词和缓存。
+
+当前安装包未做代码签名，Windows 可能显示未知发布者或 SmartScreen 提示。Release 页面提供两个下载附件的 SHA-256 校验值。
 
 便携版解压完整 ZIP 后运行 `Muffins.exe`。两种版本都包含 .NET 运行时。在本机 Spotify 播放一首歌即可连接。Muffins 使用单实例机制。切换版本或覆盖升级前，请先从托盘退出正在运行的 Muffins。
 
