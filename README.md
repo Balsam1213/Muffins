@@ -4,7 +4,9 @@ Muffins 是面向 Windows 11 24H2+ x64 的轻量 Spotify 任务栏播放器。�
 
 ## 使用
 
-解压完整发布包后运行 `Muffins.exe`。在本机 Spotify 播放一首歌即可连接。再次运行 Muffins 会展开已有实例。
+Windows x64 安装版使用 `Muffins-*-win-x64-Setup.exe`，默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Muffins`，无需管理员权限。安装后从开始菜单启动。卸载保留本地设置、歌词和缓存。
+
+便携版解压完整 ZIP 后运行 `Muffins.exe`。两种版本都包含 .NET 运行时。在本机 Spotify 播放一首歌即可连接。Muffins 使用单实例机制。切换版本或覆盖升级前，请先从托盘退出正在运行的 Muffins。
 
 - 未启动 Spotify 或尚无可用曲目时，仅保留 Muffins 托盘图标。点击可启动 Spotify、打开设置或退出。暂停保留播放条。
 - 任务栏只显示封面和当前歌词，暂无同步歌词时显示歌名。点击展开面板即可播放、暂停和切歌。Esc、向下箭头或点击外部收起。电源图标可完全退出。
@@ -31,6 +33,12 @@ Start-Process .\dist\MuffinsGlass\Muffins.exe -ArgumentList --test -Wait
 Get-Content "$env:TEMP\Muffins-check.txt"
 Copy-Item README.md,CHANGELOG.md,AGENTS.md dist/MuffinsGlass
 Compress-Archive -Path dist/MuffinsGlass -DestinationPath dist/MuffinsGlass-win-x64.zip -Force
+```
+
+要从同一份 Windows x64 构建生成安装版和便携版，使用 Inno Setup 7，并把编译器路径传给发布脚本。两个文件会写入 `dist/0.1.0`。脚本不覆盖已存在的同版本文件。
+
+```powershell
+.\Build-Release.ps1 -InnoCompiler "C:\Program Files\Inno Setup 7\ISCC.exe" -Version 0.1.0
 ```
 
 测试涵盖布局、歌词解析和模拟服务响应，并打开面板读取当前 Spotify 会话。开启联网时可能查询当前曲目。播放器使用 Windows GSMTC，会话可用能力随客户端而变。任务栏通过 UI Automation 读取空位，系统更新可能影响边界识别。
