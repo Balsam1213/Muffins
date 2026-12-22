@@ -14,6 +14,7 @@ partial class Muffins
     readonly StackPanel body = new(), lines = new(), settings = new(), main = new();
     readonly Grid lyricArea = new() { Height = 163 };
     readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden };
+    readonly TextBlock lookupStatus = new() { FontSize = 12, Visibility = Visibility.Collapsed };
     readonly TextBlock lyricStatus = new()
     {
         TextAlignment = TextAlignment.Center,
@@ -157,7 +158,8 @@ partial class Muffins
         artist.Margin = new(0, 4, 0, 0);
         title.TextTrimming = artist.TextTrimming = TextTrimming.CharacterEllipsis;
         var details = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        Add(details, title, artist);
+        lookupStatus.Foreground = accent;
+        Add(details, title, artist, lookupStatus);
         Add(track, cover, details);
         scroll.Content = lines;
         open = Btn("打开 Spotify", "打开 Spotify", Launch, false, 144);

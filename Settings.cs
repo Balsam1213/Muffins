@@ -25,7 +25,7 @@ partial class Muffins
         }
         Option("减少动态效果", prefs.ReduceMotion, v => { prefs.ReduceMotion = v; active = -2; Tick(); });
         Option("从封面取色", prefs.Tint, v => { prefs.Tint = v; Theme(); });
-        Option("联网查询歌词 · LRCLIB", prefs.Online, v => { prefs.Online = v; LoadLyrics(); });
+        Option("联网查询歌词", prefs.Online, v => { prefs.Online = v; LoadLyrics(); });
         Option("登录 Windows 时启动", Registry.CurrentUser.OpenSubKey(RunKey)?.GetValue("Muffins") != null, v =>
         {
             using var key = Registry.CurrentUser.CreateSubKey(RunKey);
@@ -52,7 +52,11 @@ partial class Muffins
         Add(actions, Btn("导入本曲 LRC", "导入歌词", Import, false, 112),
             Btn("重新查询", "重新查询在线歌词", () => { LoadLyrics(true); ShowPanel(false); }, false, 90),
             Btn("返回", "返回播放", () => ShowPanel(false), false, 76));
-        Add(settings, actions, new TextBlock { Text = "联网时会向 LRCLIB 发送歌名、歌手、专辑和可用时长。", Foreground = muted, TextWrapping = TextWrapping.Wrap, Margin = new(0, 10, 0, 0) });
+        Add(settings, actions, new TextBlock
+        {
+            Text = "向 LRCLIB 发送歌名、歌手、专辑和可用时长。\n缺少同步歌词时，用歌名和歌手补查网易云音乐。",
+            Foreground = muted, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(0, 10, 0, 0)
+        });
     }
     void Import()
     {
@@ -63,7 +67,7 @@ partial class Muffins
             var picker = new OpenFileDialog { Filter = "LRC 歌词|*.lrc" };
             if (picker.ShowDialog(panel) != true) return;
             var data = File.ReadAllText(picker.FileName);
-            if (string.IsNullOrWhiteSpace(data)) throw new InvalidDataException("歌词文件为空");
+            if (!Lyrics.Parse(data).HasContent()) throw new InvalidDataException("文件中没有歌词正文，已保留原歌词");
             File.WriteAllText(Lyrics.Local(song), data);
             LoadLyrics();
             ShowPanel(false);

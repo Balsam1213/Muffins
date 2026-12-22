@@ -215,7 +215,9 @@ partial class Muffins : Application
         lookup?.Dispose();
         var song = player.Track;
         lookup = song == null ? null : new();
-        bool keepVisibleLyrics = song?.SameRecording(lyricSong) == true && lyrics.Lines.Length > 0;
+        bool keepVisibleLyrics = song?.SameRecording(lyricSong) == true &&
+            (lyrics.Lines.Length > 0 || refresh && !lyrics.CanRetry && lyrics.Plain.Length > 0);
+        lookupStatus.Visibility = Visibility.Collapsed;
         lyricSong = song;
         if (!keepVisibleLyrics)
         {
@@ -226,7 +228,20 @@ partial class Muffins : Application
         var token = lookup.Token;
         try
         {
-            var result = await Lyrics.Load(song, prefs.Online, token, refresh: refresh);
+            var result = await Lyrics.Load(song, prefs.Online, token, refresh: refresh, progress: message =>
+            {
+                if (token.IsCancellationRequested) return;
+                if (keepVisibleLyrics)
+                {
+                    lookupStatus.Text = message;
+                    lookupStatus.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    lyrics = Lyrics.Parse(message);
+                    RenderLyrics();
+                }
+            });
             if (token.IsCancellationRequested) return;
             lyrics = result;
         }
@@ -234,9 +249,17 @@ partial class Muffins : Application
         {
             if (token.IsCancellationRequested) return;
             Trace.WriteLine(e);
-            lyrics = Lyrics.Unavailable("歌词读取失败");
+            if (!keepVisibleLyrics) lyrics = Lyrics.Unavailable("歌词读取失败");
         }
+        lookupStatus.Visibility = Visibility.Collapsed;
         RenderLyrics();
+        if (refresh && lyrics.RetainedCache)
+        {
+            lookupStatus.Text = "未获取新版本，已保留原歌词";
+            lookupStatus.Visibility = Visibility.Visible;
+            await Task.Delay(3000);
+            if (!token.IsCancellationRequested) lookupStatus.Visibility = Visibility.Collapsed;
+        }
     }
     int Offset => player.Track is { } s
         ? prefs.Offsets.GetValueOrDefault(s.LocalLyricsKey, prefs.Offsets.GetValueOrDefault(s.Key)) : 0;

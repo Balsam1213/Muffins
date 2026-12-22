@@ -2,11 +2,15 @@ param(
     [Parameter(Mandatory)]
     [string] $InnoCompiler,
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string] $Version = '0.1.0',
+    [string] $Version,
     [string] $DotNet = 'dotnet'
 )
 
 $ErrorActionPreference = 'Stop'
+$Project = Join-Path $PSScriptRoot 'Muffins.csproj'
+if (-not $PSBoundParameters.ContainsKey('Version')) {
+    $Version = ([xml](Get-Content -LiteralPath $Project -Raw)).Project.PropertyGroup.Version
+}
 $Compiler = (Get-Item -LiteralPath $InnoCompiler).FullName
 if ([IO.Path]::GetFileName($Compiler) -ne 'ISCC.exe') {
     throw 'Pass the path to the Inno Setup 7 ISCC.exe compiler.'
@@ -22,7 +26,6 @@ if ((Test-Path -LiteralPath $Portable) -or (Test-Path -LiteralPath $Setup)) {
 
 $Stage = Join-Path $PSScriptRoot "obj/release/$Version/$([guid]::NewGuid().ToString('N'))"
 $Published = Join-Path $Stage 'Muffins'
-$Project = Join-Path $PSScriptRoot 'Muffins.csproj'
 & $DotNet publish $Project -c Release -r win-x64 --self-contained true "-p:Version=$Version" -o $Published
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE." }
 

@@ -63,7 +63,7 @@ static class Checks
             if ((await Lyrics.Load(duet with { Seconds = 0 }, true, CancellationToken.None, dir.FullName, simulated, refresh: true))
                 .Lines.Single().Text != "Import" || fixture.Requests != queries) throw new Exception("Local LRC before duration");
 
-            var ambiguous = new Response(req => req.RequestUri!.AbsolutePath.EndsWith("get") ? "" :
+            var ambiguous = new Response(req => req.RequestUri!.Host != "lrclib.net" || req.RequestUri.AbsolutePath.EndsWith("get") ? "" :
                 $"[{match},{match.Replace("Online", "Different recording")}]");
             using var ambiguousClient = new HttpClient(ambiguous);
             var undecided = await Lyrics.Load(duet with { Album = "Different compilation" }, true, CancellationToken.None, dir.FullName, ambiguousClient);
@@ -97,16 +97,160 @@ static class Checks
             if (resolvedTranslation.Lines.Length != 1 || resolvedTranslation.Lines[0].Text != "Deluxe")
                 throw new Exception("Translated artist credit did not resolve the matching album");
 
-            var limited = new Response(_ => "limited");
-            using var throttle = new HttpClient(limited);
-            var unknown = duet with { Title = "Uncached" };
-            for (int attempt = 0; attempt < 2; attempt++)
-                if (!(await Lyrics.Load(unknown, true, CancellationToken.None, dir.FullName, throttle)).Plain.Contains("服务繁忙"))
-                    throw new Exception("Throttle status");
-            if (limited.Requests != 1 || File.Exists(Path.Combine(dir.FullName, unknown.Key + ".txt")))
-                throw new Exception("Throttle retry or cached failure");
+            await CheckEmptyLyrics(dir.FullName);
+            await CheckBackup(dir.FullName);
         }
         finally { dir.Delete(true); }
+    }
+
+    static async Task CheckEmptyLyrics(string folder)
+    {
+        var song = new Song("想着你的感觉", "陳偉聯", "新謠", 239);
+        const string credits = "[00:00.00-1] 作词 : 梁文福\n[00:00.00-1] 作曲 : 梁文福";
+        const string plain = """{"trackName":"想着你的感觉","artistName":"陳偉聯","albumName":"新謠","duration":239,"plainLyrics":"第一句\n第二句"}""";
+        var cache = Path.Combine(folder, song.Key + ".txt");
+        File.WriteAllText(cache, credits);
+        var withCredits = plain.Replace("\"plainLyrics\"", "\"syncedLyrics\":\"[00:00]作词：某人\",\"plainLyrics\"");
+        using var client = new HttpClient(new Response(req => req.RequestUri!.Host == "lrclib.net" ? withCredits : ""));
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var lyrics = await Lyrics.Load(song, true, CancellationToken.None, folder, client);
+            if (lyrics.Plain != "第一句\n第二句")
+                throw new Exception("Credits-only LRC bypassed usable lyrics");
+        }
+        const string candidates = """
+            {"code":200,"result":{"songs":[
+              {"id":11,"name":"想着你的感觉","artists":[{"name":"陈伟联"}],"album":{"name":"新謠"},"duration":239213},
+              {"id":12,"name":"想着你的感觉","artists":[{"name":"陈伟联"}],"album":{"name":"新谣"},"duration":239255}
+            ]}}
+            """;
+        string other = """{"code":200,"lrc":{"lyric":"[00:00]作詞：某人\n[00:00.43]作曲：某人"}}""";
+        var attempts = new List<long>();
+        using var fallback = new HttpClient(new Response(req =>
+        {
+            var uri = req.RequestUri!;
+            if (uri.Host == "lrclib.net") return "";
+            if (uri.AbsolutePath.EndsWith("/web")) return candidates;
+            bool first = uri.Query.StartsWith("?id=11&");
+            attempts.Add(first ? 11 : 12);
+            return first ? System.Text.Json.JsonSerializer.Serialize(new { code = 200, lrc = new { lyric = credits } }) : other;
+        }));
+        var kept = await Lyrics.Load(song, true, CancellationToken.None, folder, fallback, refresh: true);
+        if (!kept.RetainedCache || kept.Plain != "第一句\n第二句" || File.ReadAllText(cache) != kept.Plain)
+            throw new Exception("Credits replaced usable cached lyrics");
+        File.WriteAllText(cache, credits);
+        if (!(await Lyrics.Load(song, false, CancellationToken.None, folder, fallback)).CanRetry)
+            throw new Exception("Offline credits displayed as lyrics");
+        if (!(await Lyrics.Load(song, true, CancellationToken.None, folder, fallback)).CanRetry)
+            throw new Exception("All credits must leave retry available");
+        attempts.Clear();
+        other = """{"code":200,"lrc":{"lyric":"[00:00]作词：某人\n[00:08]第一句\n[00:12]第二句"}}""";
+        var repaired = await Lyrics.Load(song, true, CancellationToken.None, folder, fallback);
+        if (!attempts.SequenceEqual(new long[] { 11, 12 }) || repaired.Lines.Last().Text != "第二句" ||
+            !File.ReadAllText(cache).Contains("第二句")) throw new Exception("Second NetEase recording skipped");
+        var import = Path.Combine(folder, song.LocalLyricsKey + ".lrc");
+        File.WriteAllText(import, credits);
+        var local = await Lyrics.Load(song, false, CancellationToken.None, folder, fallback);
+        if (local.Plain != repaired.Plain || File.ReadAllText(import) != credits)
+            throw new Exception("Invalid import obscured valid cache or was modified");
+    }
+
+    static async Task CheckBackup(string folder)
+    {
+        var song = new Song("月光", "張惠妹", "原聲", 120);
+        const string primary = """{"trackName":"月光","artistName":"張惠妹","albumName":"原聲","duration":120,"plainLyrics":"Plain"}""";
+        const string search = """
+            {"code":200,"result":{"songs":[
+              {"id":1,"name":"月光","artists":[{"name":"其他"}],"album":{"name":"原声"},"duration":120000},
+              {"id":2,"name":"月光 (Live)","artists":[{"name":"张惠妹"}],"album":{"name":"原声"},"duration":120000},
+              {"id":3,"name":"月光","artists":[{"name":"张惠妹"}],"album":{"name":"原声"},"duration":122001},
+              {"id":4,"name":"月光","artists":[{"name":"张惠妹"}],"album":{"name":"精选"},"duration":120000},
+              {"id":5,"name":"月光","artists":[{"name":"张惠妹"}],"album":{"name":"原声"},"duration":120250}
+            ]}}
+            """;
+        const string original = """{"code":200,"lrc":{"lyric":"[00:02]原文"},"tlyric":{"lyric":"[00:02]Translation"}}""";
+        string first = "", second = original, candidates = search;
+        int primaryRequests = 0, backupRequests = 0;
+        using var cancel = new CancellationTokenSource();
+        var handler = new Response(req =>
+        {
+            var uri = req.RequestUri!;
+            if (uri.Host == "lrclib.net") { primaryRequests++; return first; }
+            if (uri.Host != "music.163.com") throw new Exception("Unexpected service");
+            backupRequests++;
+            if (uri.AbsolutePath == "/api/search/get/web")
+                return second == "limited" ? second : candidates;
+            if (uri.AbsolutePath != "/api/song/lyric" || !uri.Query.StartsWith("?id=5&"))
+                throw new Exception("Wrong NetEase recording");
+            if (second == "cancel") cancel.Cancel();
+            return second;
+        });
+        using var client = new HttpClient(handler);
+        var stages = new List<string>();
+        Task<Lyrics> Refresh() => Lyrics.Load(song, true, CancellationToken.None, folder, client, true, stages.Add);
+        if ((await Refresh()).Lines.Single().Text != "原文" || backupRequests != 2 ||
+            !stages.SequenceEqual(new[] { "正在查询 LRCLIB…", "正在查询网易云音乐…" }))
+            throw new Exception("NetEase fallback or progress");
+        int before = handler.Requests;
+        if ((await Lyrics.Load(song, true, CancellationToken.None, folder, client)).Plain != "原文" || handler.Requests != before)
+            throw new Exception("NetEase cache");
+        var noDuration = song with { Seconds = 0 };
+        if (!(await Lyrics.Load(noDuration, true, CancellationToken.None, folder, client)).CanRetry)
+            throw new Exception("Ambiguous NetEase versions without duration");
+        candidates = search.Replace("\"id\":3", "\"id\":0");
+        var untimed = await Lyrics.Load(noDuration, true, CancellationToken.None, folder, client);
+        if (untimed.Plain != "原文" || untimed.Lines.Length != 0) throw new Exception("Backup without duration");
+        candidates = search.Replace("120250", "119750").Replace("精选", "原声").Replace("120000", "120250");
+        var ambiguous = await Lyrics.Load(song, true, CancellationToken.None, folder, client, true);
+        if (!ambiguous.RetainedCache) throw new Exception("Equidistant NetEase versions");
+        candidates = search;
+        first = primary;
+        second = original.Replace("原文", "新同步");
+        if ((await Refresh()).Lines.Single().Text != "新同步") throw new Exception("Plain to sync");
+        second = """{"code":200,"uncollected":true}""";
+        var retained = await Refresh();
+        if (!retained.RetainedCache || retained.Lines.Single().Text != "新同步") throw new Exception("Cache downgrade");
+        first = second = "offline";
+        if (!(await Refresh()).RetainedCache) throw new Exception("Failed refresh");
+        second = "cancel";
+        try
+        {
+            await Lyrics.Load(song, true, cancel.Token, folder, client, true);
+            throw new Exception("Expected backup cancellation");
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        if ((await Lyrics.Load(song, false, CancellationToken.None, folder, client)).Plain != "新同步")
+            throw new Exception("Cache overwritten");
+
+        var alias = new Song("絕", "傅又宣-傅珮嘉", "傅珮嘉", 222);
+        candidates = """
+            {"code":200,"result":{"songs":[
+              {"id":5,"name":"绝","artists":[{"name":"傅佩嘉"}],"album":{"name":"高雪岚"},"duration":221626}
+            ]}}
+            """;
+        second = original;
+        if ((await Lyrics.Load(alias, true, CancellationToken.None, folder, client, true)).Plain != "原文")
+            throw new Exception("NetEase alias conversion after primary network error");
+        candidates = search.Replace("""[{"name":"张惠妹"}]""", """[{"name":"合唱者"},{"name":"张惠妹"}]""");
+        if ((await Refresh()).Plain != "原文") throw new Exception("Second singer on matching album");
+        var wrongAlbum = song with { Album = "Other" };
+        if (!(await Lyrics.Load(wrongAlbum, true, CancellationToken.None, folder, client)).CanRetry)
+            throw new Exception("Partial credit must require the same album");
+        candidates = search;
+        first = "limited";
+        before = primaryRequests;
+        for (int i = 0; i < 2; i++)
+            if (await Refresh() is not { Plain: "原文", RetainedCache: false })
+                throw new Exception("Primary throttling blocked NetEase");
+        if (primaryRequests != before + 1) throw new Exception("LRCLIB throttle");
+        second = "limited";
+        before = backupRequests;
+        var unknown = song with { Album = "Uncached" };
+        for (int i = 0; i < 2; i++)
+            if (!(await Lyrics.Load(unknown, true, CancellationToken.None, folder, client)).Plain.Contains("服务繁忙"))
+                throw new Exception("Throttle status");
+        if (backupRequests != before + 1 || File.Exists(Path.Combine(folder, unknown.Key + ".txt")))
+            throw new Exception("NetEase throttle or cached failure");
     }
     public static int Run(bool verifyPosition)
     {
@@ -160,35 +304,59 @@ static class Checks
             File.WriteAllLines(Path.Combine(Path.GetTempPath(), "Muffins-check.txt"), result);
             return 8;
         }
-        result.Add("Lyrics: sync, plain, instrumental, missing, offline, cache, import, artist aliases, ambiguity, cancellation and throttle passed");
+        result.Add("Lyrics: sync, plain, instrumental, missing, offline, import, artist aliases and ambiguity passed");
+        result.Add("Credits-only LRC rejected for imports, cache and both services; alternate recording and retry passed");
+        result.Add("NetEase fallback, original LRC, plain upgrade, refresh, cache preservation, cancellation and independent throttles passed");
         result.Add("Taskbar: " + Dock.Read());
         return Muffins.CheckWindows(result, verifyPosition);
     }
 }
 partial class Muffins
 {
+    sealed class NetEaseOnly() : DelegatingHandler(new HttpClientHandler())
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
+            request.RequestUri!.Host == "lrclib.net"
+                ? Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound))
+                : base.SendAsync(request, token);
+    }
+
     static async Task CheckOnlineLyrics(List<string> result)
     {
-        var folder = Directory.CreateTempSubdirectory("muffins-lrclib-");
+        var folder = Directory.CreateTempSubdirectory("muffins-lyrics-");
         try
         {
             var song = new Song("Never Gonna Give You Up", "Rick Astley", "Whenever You Need Somebody", 213);
-            var exact = await Lyrics.Load(song, true, CancellationToken.None, folder.FullName);
-            result.Add($"LRCLIB live exact: {exact.Lines.Length} synced lines");
-            if (exact.Lines.Length == 0) throw new Exception("LRCLIB exact lookup: " + exact.Plain);
-            var compilation = await Lyrics.Load(song with { Album = "Muffins verification compilation" },
-                true, CancellationToken.None, folder.FullName);
-            result.Add($"LRCLIB live with different album label: {compilation.Lines.Length} synced lines");
-            if (compilation.Lines.Length == 0) throw new Exception("LRCLIB compilation lookup did not provide sync");
-            foreach (var alias in new[] {
+            Song[] tracks = [
+                song,
                 new Song("絕", "傅又宣-傅珮嘉", "傅珮嘉", 222),
                 new Song("我要快樂", "張惠妹", "我要快樂 (Deluxe Version)", 251)
-            })
+            ];
+            bool failed = false;
+            foreach (var track in tracks.Append(song with { Album = "Muffins verification compilation" }))
             {
-                var lyrics = await Lyrics.Load(alias, true, CancellationToken.None, folder.FullName);
-                result.Add($"LRCLIB live alias {alias.Title}: {lyrics.Lines.Length} synced lines");
-                if (lyrics.Lines.Length == 0) throw new Exception($"LRCLIB alias lookup failed for {alias.Title}");
+                var stages = new List<string>();
+                var lyrics = await Lyrics.Load(track, true, CancellationToken.None, folder.FullName, progress: stages.Add);
+                result.Add($"LRCLIB {track.Title} ({track.Album}): {lyrics.Lines.Length} synced lines, {string.Join(" / ", stages)}");
+                if (stages.Count != 1 || lyrics.Lines.Length == 0) failed = true;
             }
+            var duet = new Song("又是艷陽天", "韋禮安", "陪著我的時候想著她", 282);
+            var stagesDuet = new List<string>();
+            var live = await Lyrics.Load(duet, true, CancellationToken.None, folder.FullName, progress: stagesDuet.Add);
+            result.Add($"Live duet: {live.Lines.Length} synced lines, {string.Join(" / ", stagesDuet)}");
+            if (live.Lines.Length == 0) failed = true;
+            using var backup = new HttpClient(new NetEaseOnly());
+            var creditsOnly = new Song("想着你的感觉", "陳偉聯", "新謠", 239);
+            foreach (var track in tracks.Append(duet).Append(creditsOnly))
+            {
+                var lyrics = await Lyrics.Load(track, true, CancellationToken.None, folder.FullName, backup, refresh: true);
+                bool ok = !lyrics.RetainedCache && lyrics.Lines.Length > 0 &&
+                    (track != creditsOnly || lyrics.Lines.Any(l => l.Ms > 60000 && l.Text.Length > 0));
+                result.Add($"NetEase after simulated LRCLIB miss: {track.Title} " +
+                    (ok ? $"{lyrics.Lines.Length} synced lines" : lyrics.RetainedCache ? "old cache retained" : lyrics.Plain));
+                if (!ok) failed = true;
+            }
+            if (failed) throw new Exception("Live lyrics check failed, see provider results");
         }
         finally { folder.Delete(true); }
     }
@@ -358,6 +526,8 @@ partial class Muffins
                 app.panel.UpdateLayout();
                 await Task.Delay(300);
                 result.Add($"Settings height={app.settings.ActualHeight} panel={app.panel.ActualHeight}");
+                if (app.settings.TranslatePoint(new Point(0, app.settings.ActualHeight), app.card).Y >
+                    app.card.ActualHeight - app.card.Padding.Bottom + 1) throw new Exception("Settings clipped");
                 app.ShowPanel(false);
                 app.panel.UpdateLayout();
                 result.Add($"Main height={app.main.ActualHeight} panel={app.panel.ActualHeight}");
